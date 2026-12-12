@@ -1481,6 +1481,7 @@ function Engine:PurchaseEnded(now, ok, how)
 		self:TakeBought(a.itemID, a.quantity)
 	end
 	self:SetPhase("ready", now)
+	if ok and self.env.purchaseCoins then self.env.purchaseCoins() end
 end
 
 function Engine:OnPurchaseResult(ok)

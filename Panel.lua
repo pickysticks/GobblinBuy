@@ -107,6 +107,38 @@ local function press()
 	engine:Press()
 end
 
+local COIN_COUNT, COIN_DURATION = 14, 0.85
+
+function Panel:PlayPurchaseCoins()
+	if not f or not f:IsVisible() then return end
+	f.coinTime = 0
+	for i, coin in ipairs(f.coins) do
+		local spread = (i - 1) / (COIN_COUNT - 1) * 2 - 1
+		coin.vx = spread * 170 + math.random(-12, 12)
+		coin.vy = math.random(105, 180)
+		coin:SetAlpha(1)
+		coin:ClearAllPoints()
+		coin:SetPoint("CENTER", f.button)
+		coin:Show()
+	end
+end
+
+local function updatePurchaseCoins(elapsed)
+	if not f.coinTime then return end
+	local t = f.coinTime + elapsed
+	if t >= COIN_DURATION then
+		f.coinTime = nil
+		for _, coin in ipairs(f.coins) do coin:Hide() end
+		return
+	end
+	f.coinTime = t
+	for _, coin in ipairs(f.coins) do
+		coin:ClearAllPoints()
+		coin:SetPoint("CENTER", f.button, "CENTER", coin.vx * t, coin.vy * t - 260 * t * t)
+		coin:SetAlpha(math.min(1, (COIN_DURATION - t) / 0.28))
+	end
+end
+
 function Panel:Build(e, saved)
 	engine, db = e, saved
 	f = CreateFrame("Frame", "GobblinBuyPanel", UIParent)
@@ -170,6 +202,17 @@ function Panel:Build(e, saved)
 	b:EnableMouseWheel(true)
 	b:SetScript("OnMouseWheel", press)
 	f.button = b
+	local coinLayer = CreateFrame("Frame", nil, f)
+	coinLayer:SetAllPoints(f)
+	coinLayer:SetFrameLevel(b:GetFrameLevel() + 1)
+	f.coins = {}
+	for i = 1, COIN_COUNT do
+		local coin = coinLayer:CreateTexture(nil, "OVERLAY")
+		coin:SetTexture("Interface\\MoneyFrame\\UI-GoldIcon")
+		coin:SetSize(16, 16)
+		coin:Hide()
+		f.coins[i] = coin
+	end
 
 	local capFrame = CreateFrame("Frame", nil, f)
 	capFrame:SetSize(CAP_READOUT_WIDTH, 38)
@@ -464,8 +507,10 @@ function Panel:Build(e, saved)
 	f:SetHeight(closedHeight)
 
 	-- refresh on change, and four times a second for the search count and the waits
+	f:SetScript("OnHide", function() updatePurchaseCoins(COIN_DURATION) end)
 	local since = 0
 	f:SetScript("OnUpdate", function(_, elapsed)
+		updatePurchaseCoins(elapsed)
 		since = since + elapsed
 		if dirty or since >= 0.25 then
 			since = 0
