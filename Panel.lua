@@ -640,8 +640,9 @@ function Panel:Refresh()
 				row.dropBar:Hide()
 			end
 			if not row.cap:HasFocus() then row.cap:SetText(it.cap and Money.Format(it.cap) or "") end
-			local steady = e.drops:Steady(it.id, now) -- REQ-66: as the prospects window works it out
-			row.suggest:SetText(steady and Money.Format(steady) or "|cff777777-|r")
+			local steady, remaining = e.drops:Steady(it.id, now)
+			local pending = remaining and (math.ceil(remaining / 1000) .. "s") or "-"
+			row.suggest:SetText(steady and Money.Format(steady) or ("|cff999999" .. pending .. "|r"))
 			if not row.min:HasFocus() then row.min:SetText(tostring(it.min or 1)) end
 		else
 			row.id = nil

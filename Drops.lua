@@ -30,7 +30,7 @@ function Drops:Add(id, now, price)
 	end
 end
 
--- The item's steady price at `now`, or nil while it has under STEADY_WARMUP of prices in the window.
+-- Return the steady price, or nil and the remaining warmup in milliseconds if a sample exists.
 function Drops:Steady(id, now)
 	local s = self.samples[id]
 	if not s or #s == 0 then return nil end
@@ -39,7 +39,9 @@ function Drops:Steady(id, now)
 	for _, x in ipairs(s) do
 		if x.at >= cut then list[#list + 1] = x end
 	end
-	if #list == 0 or now - list[1].at < LIM.STEADY_WARMUP then return nil end
+	if #list == 0 then return nil end
+	local remaining = LIM.STEADY_WARMUP - (now - list[1].at)
+	if remaining > 0 then return nil, remaining end
 	local prices = {}
 	for i, x in ipairs(list) do prices[i] = x.price end
 	table.sort(prices)
