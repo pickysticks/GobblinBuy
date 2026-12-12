@@ -178,14 +178,9 @@ function Panel:Build(e, saved)
 	local capLabel = text(capFrame)
 	capLabel:SetPoint("TOPLEFT", 4, -2)
 	capLabel:SetTextColor(0.65, 0.65, 0.65)
-	capLabel:SetText("Manual cap")
+	capLabel:SetText("Effective cap")
 	f.capBig = text(capFrame, "GameFontNormalLarge", 17)
 	f.capBig:SetPoint("BOTTOMLEFT", 4, 3)
-	capFrame:EnableMouseWheel(true)
-	capFrame:SetScript("OnMouseWheel", function(_, delta)
-		engine:Input()
-		if engine.selected then engine:WheelCap(engine.selected, delta, IsShiftKeyDown()) end
-	end)
 
 	local orderLabel = text(f)
 	orderLabel:SetPoint("TOPLEFT", capFrame, "TOPRIGHT", 10, -2)
@@ -220,7 +215,7 @@ function Panel:Build(e, saved)
 
 	-- the checklist
 	local listTop = -156
-	local heads = { { "", 8 }, { L.LIST_ITEM, 26 }, { L.LIST_LOW, 160 }, { L.LIST_CAP, 236 }, { L.LIST_STEADY, 314 }, { "Discount", 396 }, { "Effective cap", 492 }, { L.LIST_MIN, 608 } }
+	local heads = { { "", 8 }, { L.LIST_ITEM, 26 }, { L.LIST_LOW, 160 }, { L.LIST_STEADY, 236 }, { "Discount", 396 }, { "Effective cap", 492 }, { L.LIST_MIN, 608 } }
 	for _, h in ipairs(heads) do
 		local fs = text(f)
 		fs:SetPoint("TOPLEFT", h[2], listTop)
@@ -299,17 +294,8 @@ function Panel:Build(e, saved)
 		row.low:SetWidth(78)
 		row.low:SetWordWrap(false)
 		row.low:SetJustifyH("LEFT")
-		row.cap = editBox(row, 70, function(t)
-			local v = Money.Parse(t)
-			if v == false then
-				engine:SetCap(row.id, nil) -- empty box: monitored only
-			elseif v then
-				engine:SetCap(row.id, v)
-			end
-		end, function(delta) engine:WheelCap(row.id, delta, IsShiftKeyDown()) end)
-		row.cap:SetPoint("LEFT", 232, 0)
 		row.suggest = text(row)
-		row.suggest:SetPoint("LEFT", 310, 0)
+		row.suggest:SetPoint("LEFT", 232, 0)
 		row.suggest:SetWidth(74)
 		row.suggest:SetJustifyH("LEFT")
 		row.discount = text(row)
@@ -579,7 +565,8 @@ function Panel:Refresh()
 	f.button.label:SetText(state)
 	if e.buyMode then f.button.bg:SetColorTexture(0.6, 0.08, 0.08, 1) else f.button.bg:SetColorTexture(0.25, 0.25, 0.25, 1) end
 
-	f.capBig:SetText(sel and sel.cap and Money.Format(sel.cap) or ("|cff888888" .. L.CAP_NONE .. "|r"))
+	local effective = e:EffectiveCap(sel, now)
+	f.capBig:SetText(effective and Money.Format(effective) or "-")
 	if not f.order:HasFocus() then f.order:SetText(tostring(e.db.orderPct)) end
 
 	-- preview
@@ -657,7 +644,6 @@ function Panel:Refresh()
 				row.dropPulse:Stop()
 				row.dropBar:Hide()
 			end
-			if not row.cap:HasFocus() then row.cap:SetText(it.cap and Money.Format(it.cap) or "") end
 			local steady, remaining = e.drops:Steady(it.id, now)
 			local pending = remaining and (math.ceil(remaining / 1000) .. "s") or "-"
 			row.suggest:SetText(steady and Money.Format(steady) or ("|cff999999" .. pending .. "|r"))

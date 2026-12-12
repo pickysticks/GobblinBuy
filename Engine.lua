@@ -164,7 +164,7 @@ end
 
 function Engine:AddItem(id)
 	if self:Item(id) then return false end
-	self.db.items[#self.db.items + 1] = { id = id, checked = true, cap = nil, min = 1 }
+	self.db.items[#self.db.items + 1] = { id = id, checked = true, min = 1 }
 	if not self.selected then self.selected = id end
 	self:Changed()
 	return true
@@ -238,7 +238,7 @@ function Engine:Rotate(dir)
 			local best, bestAt, bestPos
 			for i, it in ipairs(items) do
 				local b = self.bait[it.id]
-				if b and it.checked and it.cap and not run.visited[it.id] and (not bestAt or b.at > bestAt) then
+				if b and it.checked and self:EffectiveCap(it, now) and not run.visited[it.id] and (not bestAt or b.at > bestAt) then
 					best, bestAt, bestPos = it, b.at, i
 				end
 			end
@@ -247,7 +247,7 @@ function Engine:Rotate(dir)
 			for k = 1, n do
 				local i = (run.from - 1 + k) % n + 1
 				local it = items[i]
-				if it.checked and it.cap and not run.visited[it.id] then return it, i end
+				if it.checked and self:EffectiveCap(it, now) and not run.visited[it.id] then return it, i end
 			end
 		end
 		local it, i, age = pick()
@@ -273,7 +273,7 @@ function Engine:Rotate(dir)
 	for k = 1, n do
 		local i = (at - 1 + dir * k) % n + 1
 		local it = items[i]
-		if it.checked and it.cap then
+		if it.checked and self:EffectiveCap(it, now) then
 			if it.id == self.selected then break end -- round to itself: no other item
 			self:SwitchTo(it.id)
 			self:Note(now, "rotate", string.format("item=%d pos=%d/%d dir=%s", it.id, i, n, dir > 0 and "next" or "prev"))
@@ -314,30 +314,14 @@ function Engine:StepDiscount(id, delta)
 end
 
 function Engine:EffectiveCap(it, now, steady)
-	if not it or not it.cap then return nil end
+	if not it then return nil end
 	local discount = self:DiscountPercent(it)
 	steady = steady or self.drops:Steady(it.id, now)
 	if not steady then return nil end
-	local ceiling = math.min(it.cap, math.floor(steady * (100 - discount) / 100))
+	local ceiling = math.floor(steady * (100 - discount) / 100)
 	if ceiling > 0 then return ceiling end
 end
 
--- cap: copper, or nil for "monitored only". Only ever set from the user's own typing or wheel.
-function Engine:SetCap(id, cap)
-	local it = self:Item(id)
-	if not it then return end
-	if cap ~= nil and (cap ~= math.floor(cap) or cap < 1) then return end
-	if it.cap ~= cap then
-		self:Note(self.env.now(), "cap", string.format("item=%d cap=%s was=%s", id, tostring(cap or "-"), tostring(it.cap or "-")))
-	end
-	it.cap = cap
-	if self.plan and self.plan.itemID == id then self.plan = nil end
-	self:Changed()
-end
-
--- With buy mode on, the wheel changes a cap or the ORDER % only with Shift held (user, 2026-12-08:
--- scroll presses that landed on the cap box moved a cap four times in a live run). One log line a
--- second at most. Returns true when the wheel is locked.
 function Engine:WheelLocked(now, box, shift)
 	if not self.buyMode or shift then return false end
 	if not self.wheelLockAt or now - self.wheelLockAt >= W.QUIET_PRESS_LINE then
@@ -349,20 +333,6 @@ end
 
 -- The wheel over the cap box: 5 percent of the cap a notch. Ignored for CAP_WHEEL_LOCK after a press,
 -- and with buy mode on unless Shift is held.
-function Engine:WheelCap(id, delta, shift)
-	local it = self:Item(id)
-	local now = self.env.now()
-	if not it or not it.cap then return false end
-	if self:WheelLocked(now, "cap", shift) then return false end
-	if now - self.lastPressAt < W.CAP_WHEEL_LOCK then
-		self:Note(now, "cap-wheel-ignored", "item=" .. id)
-		return false
-	end
-	local step = math.max(1, math.floor(it.cap * 5 / 100 + 0.5))
-	self:SetCap(id, math.max(1, it.cap + (delta > 0 and step or -step)))
-	return true
-end
-
 function Engine:SetMin(id, n)
 	local it = self:Item(id)
 	if it and n and n >= 1 and n == math.floor(n) then
@@ -545,7 +515,7 @@ end
 function Engine:Settings(now)
 	local db, parts = self.db, {}
 	for i, it in ipairs(db.items) do
-		parts[i] = string.format("%d:%s:%s:%s", it.id, it.cap and tostring(it.cap) or "-", tostring(it.min or 1),
+		parts[i] = string.format("%d:%s:%s:%s", it.id, self:DiscountPercent(it) .. "%", tostring(it.min or 1),
 			it.checked and "on" or "off")
 	end
 	return self:Aside(now, "settings", string.format("ver=%s order=%s confirm=%s idle=%s search=%s watch=%s pace=%s keylist=%s gold=%s items=%s",
@@ -731,7 +701,7 @@ function Engine:NoOrder(now)
 	local cap = self:EffectiveCap(it, now)
 	if not it then return nil end
 	if not it.checked then return "unchecked" end
-	if not cap then return it.cap and "discount-unavailable" or "no-cap" end
+	if not cap then return "discount-unavailable" end
 	local read = self.reads[id]
 	if not read then return nil end
 	local rows, ghosts = self:Unghosted(id, read.rows, now, cap)

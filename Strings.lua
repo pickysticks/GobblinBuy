@@ -30,7 +30,7 @@ ns.L = {
 		["no-gold"] = "No order: not enough gold",
 	},
 	GHOST = "GHOST",
-	LIST_ITEM = "item", LIST_LOW = "alert price", LIST_CAP = "manual cap", LIST_STEADY = "steady", LIST_MIN = "min",
+	LIST_ITEM = "item", LIST_LOW = "alert price", LIST_STEADY = "steady", LIST_MIN = "min",
 	LIST_RANGE = "%d-%d of %d",
 	ADD = "Add item:",
 	ADD_HINT = "type a name or number + Enter, or shift-click an item, or click an item in the AH then + AH item",
