@@ -21,6 +21,7 @@ ns.L = {
 	BLOCKED = "BLOCKED",
 	WHY = {
 		["unchecked"] = "No order: this item is not checked",
+		["discount-unavailable"] = "No order: discount requires a usable Steady price",
 		["no-cap"] = "No order: this item has no cap",
 		["none-under-cap"] = "No order: the lowest price is %s, over your cap",
 		["none-listed"] = "No order: none listed",
@@ -29,7 +30,7 @@ ns.L = {
 		["no-gold"] = "No order: not enough gold",
 	},
 	GHOST = "GHOST",
-	LIST_ITEM = "item", LIST_LOW = "alert price", LIST_CAP = "cap", LIST_STEADY = "steady", LIST_MIN = "min",
+	LIST_ITEM = "item", LIST_LOW = "alert price", LIST_STEADY = "steady", LIST_MIN = "min",
 	LIST_RANGE = "%d-%d of %d",
 	ADD = "Add item:",
 	ADD_HINT = "type a name or number + Enter, or shift-click an item, or click an item in the AH then + AH item",

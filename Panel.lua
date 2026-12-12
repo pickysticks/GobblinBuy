@@ -8,7 +8,8 @@ local L, Money = ns.L, ns.Money
 local Panel = {}
 ns.Panel = Panel
 
-local WIDTH = 470
+local WIDTH = 690
+local CAP_READOUT_WIDTH = 130
 local MAX_ROWS = 8 -- rows shown; the list holds ns.LIMITS.LIST_MAX and scrolls (REQ-66)
 local PREVIEW_ROWS = 6
 local FONT = "GameFontHighlightSmall"
@@ -19,7 +20,6 @@ local armedUntil = 0       -- ms: a shift-clicked item before this is added
 local ARM_MS = 15000
 local addMsg = nil         -- the last answer to an add
 local listOffset = 0       -- the list's scroll: rows hidden above the first shown
-local seenAlerts = 0       -- the engine's alert count at the last refresh: a new alert scrolls to the top
 local focusCount = 0 -- how many of the panel's boxes have the keyboard (0 or 1)
 
 local function color(tex, r, g, b, a)
@@ -172,20 +172,20 @@ function Panel:Build(e, saved)
 	f.button = b
 
 	local capFrame = CreateFrame("Frame", nil, f)
-	capFrame:SetSize(130, 38)
+	capFrame:SetSize(CAP_READOUT_WIDTH, 38)
 	capFrame:SetPoint("TOPLEFT", b, "BOTTOMLEFT", 0, -6)
 	color(capFrame:CreateTexture(nil, "BACKGROUND"), 0, 0, 0, 1):SetAllPoints()
+	f.steadyFill = color(capFrame:CreateTexture(nil, "ARTWORK"), 0.42, 0.27, 0.10, 0.8)
+	f.steadyFill:SetPoint("TOPLEFT")
+	f.steadyFill:SetPoint("BOTTOMLEFT")
+	f.steadyFill:Hide()
 	local capLabel = text(capFrame)
+	f.capLabel = capLabel
 	capLabel:SetPoint("TOPLEFT", 4, -2)
 	capLabel:SetTextColor(0.65, 0.65, 0.65)
-	capLabel:SetText(L.CAP_LABEL)
+	capLabel:SetText("Effective cap")
 	f.capBig = text(capFrame, "GameFontNormalLarge", 17)
 	f.capBig:SetPoint("BOTTOMLEFT", 4, 3)
-	capFrame:EnableMouseWheel(true)
-	capFrame:SetScript("OnMouseWheel", function(_, delta)
-		engine:Input()
-		if engine.selected then engine:WheelCap(engine.selected, delta, IsShiftKeyDown()) end
-	end)
 
 	local orderLabel = text(f)
 	orderLabel:SetPoint("TOPLEFT", capFrame, "TOPRIGHT", 10, -2)
@@ -200,7 +200,7 @@ function Panel:Build(e, saved)
 	pv:SetPoint("TOPLEFT", 206, -30)
 	pv:SetSize(WIDTH - 214, 118)
 	color(pv:CreateTexture(nil, "BACKGROUND"), 0.02, 0.02, 0.02, 1):SetAllPoints()
-	local cols = { { L.COL_EACH, 4, 96, "LEFT" }, { L.COL_QTY, 100, 36 }, { L.COL_UNITS, 140, 50 }, { L.COL_COST, 192, 60 } }
+	local cols = { { L.COL_EACH, 4, 135, "LEFT" }, { L.COL_QTY, 146, 65 }, { L.COL_UNITS, 225, 92 }, { L.COL_COST, 328, 132 } }
 	f.preview = {}
 	for r = 0, PREVIEW_ROWS do
 		local row = {}
@@ -220,7 +220,7 @@ function Panel:Build(e, saved)
 
 	-- the checklist
 	local listTop = -156
-	local heads = { { "", 8 }, { L.LIST_ITEM, 26 }, { L.LIST_LOW, 160 }, { L.LIST_CAP, 236 }, { L.LIST_STEADY, 314 }, { L.LIST_MIN, 392 } }
+	local heads = { { "", 8 }, { L.LIST_ITEM, 26 }, { L.LIST_LOW, 160 }, { L.LIST_STEADY, 236 }, { "Discount", 396 }, { "Effective cap", 492 }, { L.LIST_MIN, 608 } }
 	for _, h in ipairs(heads) do
 		local fs = text(f)
 		fs:SetPoint("TOPLEFT", h[2], listTop)
@@ -250,9 +250,14 @@ function Panel:Build(e, saved)
 	f.rows = {}
 	for i = 1, MAX_ROWS do
 		local y = listTop - 14 - (i - 1) * 20
-		local row = CreateFrame("Frame", nil, f)
+		local row = CreateFrame("Button", nil, f)
 		row:SetPoint("TOPLEFT", 4, y)
 		row:SetSize(WIDTH - 8, 20)
+		row:RegisterForClicks("LeftButtonUp")
+		row:SetScript("OnClick", function()
+			engine:Input()
+			engine:Select(row.id)
+		end)
 		row:EnableMouseWheel(true)
 		row:SetScript("OnMouseWheel", function(_, delta) scrollList(delta) end)
 		row.sel = color(row:CreateTexture(nil, "BACKGROUND"), 1, 0.82, 0, 0.12)
@@ -284,39 +289,43 @@ function Panel:Build(e, saved)
 			engine:Input()
 			engine:SetChecked(row.id, self:GetChecked())
 		end)
-		row.name = CreateFrame("Button", nil, row)
+		row.name = text(row)
 		row.name:SetPoint("LEFT", 22, 0)
-		row.name:SetSize(130, 18)
-		row.name.text = text(row.name)
-		row.name.text:SetAllPoints()
-		row.name.text:SetJustifyH("LEFT")
-		row.name:SetScript("OnClick", function()
-			engine:Input()
-			engine:Select(row.id)
-		end)
+		row.name:SetWidth(130)
+		row.name:SetJustifyH("LEFT")
+		row.name:SetWordWrap(false)
 		row.low = text(row)
 		row.low:SetPoint("LEFT", 156, 0)
 		row.low:SetWidth(78)
 		row.low:SetWordWrap(false)
 		row.low:SetJustifyH("LEFT")
-		row.cap = editBox(row, 70, function(t)
-			local v = Money.Parse(t)
-			if v == false then
-				engine:SetCap(row.id, nil) -- empty box: monitored only
-			elseif v then
-				engine:SetCap(row.id, v)
-			end
-		end, function(delta) engine:WheelCap(row.id, delta, IsShiftKeyDown()) end)
-		row.cap:SetPoint("LEFT", 232, 0)
 		row.suggest = text(row)
-		row.suggest:SetPoint("LEFT", 310, 0)
+		row.suggest:SetPoint("LEFT", 232, 0)
 		row.suggest:SetWidth(74)
 		row.suggest:SetJustifyH("LEFT")
+		row.discount = text(row)
+		row.discount:SetPoint("LEFT", 416, 0)
+		row.discount:SetWidth(38)
+		for _, step in ipairs({ { -1, 390, "<" }, { 1, 458, ">" } }) do
+			local delta, x, label = step[1], step[2], step[3]
+			local button = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+			button:SetSize(20, 18)
+			button:SetPoint("LEFT", x, 0)
+			button:SetText(label)
+			button:SetScript("OnClick", function()
+				engine:Input()
+				engine:StepDiscount(row.id, delta)
+			end)
+		end
+		row.effectiveCap = text(row)
+		row.effectiveCap:SetPoint("LEFT", 488, 0)
+		row.effectiveCap:SetWidth(106)
+		row.effectiveCap:SetJustifyH("LEFT")
 		row.min = editBox(row, 34, function(t) engine:SetMin(row.id, tonumber(t)) end)
-		row.min:SetPoint("LEFT", 388, 0)
+		row.min:SetPoint("LEFT", 604, 0)
 		row.remove = CreateFrame("Button", nil, row)
 		row.remove:SetSize(16, 16)
-		row.remove:SetPoint("LEFT", 428, 0)
+		row.remove:SetPoint("LEFT", 645, 0)
 		local x = text(row.remove)
 		x:SetAllPoints()
 		x:SetText("|cffcc3333x|r")
@@ -373,12 +382,10 @@ function Panel:Build(e, saved)
 	end
 
 	-- status line
-	f.status = text(f)
-	f.status:SetPoint("TOPLEFT", 8, addY - 34)
 	f.last = text(f)
-	f.last:SetPoint("TOPRIGHT", -8, addY - 34)
-	f.last:SetWidth(280)
-	f.last:SetJustifyH("RIGHT")
+	f.last:SetPoint("TOPLEFT", 8, addY - 34)
+	f.last:SetWidth(WIDTH - 16)
+	f.last:SetJustifyH("LEFT")
 	f.last:SetWordWrap(false)
 
 	-- temporary switches
@@ -421,18 +428,40 @@ function Panel:Build(e, saved)
 	f.searchMenu = menu
 	-- the prospects window (REQ-65): how many prospects have a drop under way; a click opens or closes it
 	f.swProspects = toggle(f, function() ns.Prospects:Toggle() end)
-	f.swProspects:SetPoint("TOPLEFT", 260, addY - 100)
+	f.swProspects:SetPoint("TOPLEFT", 260, addY - 84)
 	-- the background search (REQ-59, 0.1.27.5): remembered over a reload since 0.1.27.7, every 1 s when on
 	f.swWatch = toggle(f, function() engine:SetWatch(not engine.watchOn) end)
-	f.swWatch:SetPoint("TOPLEFT", 8, addY - 100)
+	f.swWatch:SetPoint("TOPLEFT", 370, addY - 68)
 	-- the rotation keys, as bound in the game's Key Bindings menu (refreshed on UPDATE_BINDINGS)
 	f.keys = text(f)
-	f.keys:SetPoint("TOPLEFT", 8, addY - 118)
+	f.keys:SetPoint("TOPLEFT", 8, addY - 102)
 	f.keys:SetWidth(WIDTH - 16)
 	f.keys:SetJustifyH("LEFT")
 	f.keys:SetWordWrap(false)
 	self:KeysChanged()
-	f:SetHeight(-(addY - 136))
+	local closedHeight = -(addY - 140)
+	f.diagnostics = CreateFrame("Frame", nil, f)
+	f.diagnostics:SetPoint("TOPLEFT", 8, addY - 136)
+	f.diagnostics:SetSize(WIDTH - 16, 50)
+	f.diagnostics:Hide()
+	f.status = text(f.diagnostics)
+	f.status:SetPoint("TOPLEFT")
+	f.rawEvent = text(f.diagnostics)
+	f.rawEvent:SetPoint("TOPLEFT", f.status, "BOTTOMLEFT", 0, -5)
+	f.rawEvent:SetWidth(WIDTH - 16)
+	f.rawEvent:SetJustifyH("LEFT")
+	f.rawEvent:SetWordWrap(true)
+	f.diagnosticsToggle = toggle(f, function()
+		local expanded = not f.diagnostics:IsShown()
+		f.diagnostics:SetShown(expanded)
+		f.diagnosticsToggle.text:SetText(expanded and "v Diagnostics" or "> Diagnostics")
+		f:SetHeight(closedHeight + (expanded and 50 or 0))
+		dirty = true
+	end)
+	f.diagnosticsToggle:SetPoint("TOPLEFT", 8, addY - 119)
+	f.diagnosticsToggle:SetWidth(100)
+	f.diagnosticsToggle.text:SetText("> Diagnostics")
+	f:SetHeight(closedHeight)
 
 	-- refresh on change, and four times a second for the search count and the waits
 	local since = 0
@@ -561,12 +590,28 @@ function Panel:Refresh()
 	f.button.label:SetText(state)
 	if e.buyMode then f.button.bg:SetColorTexture(0.6, 0.08, 0.08, 1) else f.button.bg:SetColorTexture(0.25, 0.25, 0.25, 1) end
 
-	f.capBig:SetText(sel and sel.cap and Money.Format(sel.cap) or ("|cff888888" .. L.CAP_NONE .. "|r"))
+	local steady, remaining, sampledAt
+	if sel then steady, remaining, sampledAt = e.drops:Steady(sel.id, now) end
+	local effective = steady and e:EffectiveCap(sel, now, steady)
+	local progress, caption = 0, "Effective cap"
+	if remaining then
+		progress = 1 - remaining / ns.LIMITS.STEADY_WARMUP
+		caption = "Steady warmup"
+	elseif sampledAt and e.watchOn then
+		local interval = math.min(ns.LIMITS.IDLE_INTERVAL_MAX, math.max(ns.LIMITS.IDLE_INTERVAL_MIN, e.db.idleInterval))
+		local age = math.max(0, now - sampledAt)
+		progress = math.min(1, age / (interval * 1000))
+		caption = progress < 1 and "Cap / Steady refresh" or ("Cap / Sample " .. math.floor(age / 1000) .. "s ago")
+	end
+	if progress > 0 then f.steadyFill:SetWidth(CAP_READOUT_WIDTH * progress) end
+	f.steadyFill:SetShown(progress > 0)
+	f.capLabel:SetText(caption)
+	f.capBig:SetText(remaining and (math.ceil(remaining / 1000) .. "s") or (effective and Money.Format(effective) or "-"))
 	if not f.order:HasFocus() then f.order:SetText(tostring(e.db.orderPct)) end
 
 	-- preview
 	local read = sel and e.reads[sel.id]
-	local pv = read and ns.Order.Preview(read.rows, sel.cap, e:Ghosts(sel.id)) or {}
+	local pv = read and ns.Order.Preview(read.rows, effective, e:Ghosts(sel.id)) or {}
 	for i, row in ipairs(f.preview) do
 		local p = pv[i]
 		if p then
@@ -587,11 +632,8 @@ function Panel:Refresh()
 		end
 	end
 
-	-- checklist: 8 rows of the list in its shown order (REQ-66), scrolled; a new alert goes back to the top
-	local shown = e:Shown(now)
-	if e.alertSeq ~= seenAlerts or e.baitSeq ~= f.seenBaits then
-		seenAlerts, f.seenBaits, listOffset = e.alertSeq, e.baitSeq, 0
-	end
+	-- Keep the watchlist and scroll position stable as market signals change.
+	local shown = e:Shown()
 	listOffset = math.max(0, math.min(listOffset, #shown - MAX_ROWS))
 	f.listRange:SetText(#shown > MAX_ROWS and L.LIST_RANGE:format(listOffset + 1, listOffset + MAX_ROWS, #shown) or "")
 	for i, row in ipairs(f.rows) do
@@ -618,10 +660,10 @@ function Panel:Refresh()
 				lowText = "|cff777777" .. Money.Format((fromRead and fromRead.unitPrice) or (low and low.price)) .. "|r"
 			end
 			if bait or under then
-				row.name.text:SetText(bait and ("|cff33ff33" .. itemName(it.id) .. "|r") or itemName(it.id))
+				row.name:SetText(bait and ("|cff33ff33" .. itemName(it.id) .. "|r") or itemName(it.id))
 				row.low:SetText("|cff33ff33" .. Money.Format(lastPrice or bait.price) .. "|r" .. (lowText:match(" |c.*$") or ""))
 			else
-				row.name.text:SetText(itemName(it.id))
+				row.name:SetText(itemName(it.id))
 				row.low:SetText(lowText)
 			end
 			if bait then
@@ -639,9 +681,12 @@ function Panel:Refresh()
 				row.dropPulse:Stop()
 				row.dropBar:Hide()
 			end
-			if not row.cap:HasFocus() then row.cap:SetText(it.cap and Money.Format(it.cap) or "") end
-			local steady = e.drops:Steady(it.id, now) -- REQ-66: as the prospects window works it out
-			row.suggest:SetText(steady and Money.Format(steady) or "|cff777777-|r")
+			local steady, remaining = e.drops:Steady(it.id, now)
+			local pending = remaining and (math.ceil(remaining / 1000) .. "s") or "-"
+			row.suggest:SetText(steady and Money.Format(steady) or ("|cff999999" .. pending .. "|r"))
+			local effective = e:EffectiveCap(it, now, steady)
+			row.discount:SetText(string.format("%d%%", e:DiscountPercent(it)))
+			row.effectiveCap:SetText(effective and Money.Format(effective) or "-")
 			if not row.min:HasFocus() then row.min:SetText(tostring(it.min or 1)) end
 		else
 			row.id = nil
@@ -663,7 +708,7 @@ function Panel:Refresh()
 
 	-- status and switches
 	f.status:SetText(L.SEARCHES:format(e.budget:Count(now), ns.LIMITS.SEARCHES_PER_MINUTE))
-	-- why the selected item's last read gives no order, in plain words; else the last log line
+	-- Keep order status visible while diagnostics are collapsed.
 	local why, a, b = e:NoOrder(now)
 	local text = why and L.WHY[why]
 	if why == "none-under-cap" then
@@ -673,7 +718,11 @@ function Panel:Refresh()
 	elseif why == "all-ghosts" then
 		text = text:format(a)
 	end
-	f.last:SetText(text and ("|cffffaa00" .. text .. "|r") or e.lastResult or "")
+	f.last:SetText(text and ("|cffffaa00" .. text .. "|r") or (STATE[e.phase] or ""))
+	if f.diagnostics:IsShown() then
+		local event = e.lastResult
+		f.rawEvent:SetText(event ~= "" and event or "No event yet")
+	end
 	setToggle(f.swBuy, L.SW_BUY, e.buyMode and L.ON or L.OFF)
 	setToggle(f.swDry, L.SW_DRY, e.dryRun and L.ON or L.OFF)
 	setToggle(f.swConfirm, L.SW_CONFIRM, e.db.confirmMode == "self" and L.SW_CONFIRM_SELF or L.SW_CONFIRM_PRESS)
