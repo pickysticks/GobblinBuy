@@ -1,0 +1,17 @@
+<Bindings>
+	<Binding name="GOBBLINBUY_NEXT" category="ADDONS">
+		GobblinBuy_Rotate(1)
+	</Binding>
+	<Binding name="GOBBLINBUY_PREV" category="ADDONS">
+		GobblinBuy_Rotate(-1)
+	</Binding>
+	<Binding name="GOBBLINBUY_CHECKED" category="ADDONS">
+		GobblinBuy_RotateChecked()
+	</Binding>
+	<Binding name="GOBBLINBUY_MARK" category="ADDONS">
+		GobblinBuy_Mark()
+	</Binding>
+	<Binding name="GOBBLINBUY_REFRESH" category="ADDONS">
+		GobblinBuy_Refresh()
+	</Binding>
+</Bindings>

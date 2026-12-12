@@ -1,0 +1,705 @@
+-- The buy panel: its own small window beside the auction house. It never parents into, hooks,
+-- covers or changes Blizzard's auction house frame; it only reads that frame's position once, to
+-- place itself the first time. Boxes take the keyboard only while clicked; Enter or Escape gives it
+-- back. A press never goes out while one of its boxes has the keyboard.
+local _, ns = ...
+local L, Money = ns.L, ns.Money
+
+local Panel = {}
+ns.Panel = Panel
+
+local WIDTH = 470
+local MAX_ROWS = 8 -- rows shown; the list holds ns.LIMITS.LIST_MAX and scrolls (REQ-66)
+local PREVIEW_ROWS = 6
+local FONT = "GameFontHighlightSmall"
+
+local engine, db, f
+local dirty = true
+local armedUntil = 0       -- ms: a shift-clicked item before this is added
+local ARM_MS = 15000
+local addMsg = nil         -- the last answer to an add
+local listOffset = 0       -- the list's scroll: rows hidden above the first shown
+local seenAlerts = 0       -- the engine's alert count at the last refresh: a new alert scrolls to the top
+local focusCount = 0 -- how many of the panel's boxes have the keyboard (0 or 1)
+
+local function color(tex, r, g, b, a)
+	tex:SetColorTexture(r, g, b, a or 1)
+	return tex
+end
+
+local function text(parent, template, size)
+	local fs = parent:CreateFontString(nil, "OVERLAY", template or FONT)
+	if size then
+		local font, _, flags = fs:GetFont()
+		fs:SetFont(font, size, flags)
+	end
+	return fs
+end
+
+local function boxHasKeyboard()
+	return focusCount > 0
+end
+
+-- A plain single-line box. onCommit(text) runs on Enter; Escape reverts. Both give the keyboard back.
+local function editBox(parent, width, onCommit, onWheel)
+	local e = CreateFrame("EditBox", nil, parent)
+	e:SetSize(width, 16)
+	e:SetAutoFocus(false)
+	e:SetFontObject(FONT)
+	e:SetJustifyH("RIGHT")
+	e:SetTextInsets(3, 3, 0, 0)
+	color(e:CreateTexture(nil, "BACKGROUND"), 0, 0, 0, 1):SetAllPoints()
+	local border = color(e:CreateTexture(nil, "BORDER"), 0.35, 0.35, 0.35, 1)
+	border:SetPoint("TOPLEFT", -1, 1)
+	border:SetPoint("BOTTOMRIGHT", 1, -1)
+	e:SetScript("OnEnterPressed", function(self)
+		onCommit(self:GetText())
+		self:ClearFocus()
+	end)
+	e:SetScript("OnEscapePressed", function(self)
+		self:ClearFocus()
+	end)
+	e:SetScript("OnEditFocusLost", function()
+		focusCount = math.max(0, focusCount - 1)
+		dirty = true
+	end)
+	e:SetScript("OnEditFocusGained", function()
+		focusCount = focusCount + 1
+		engine:Input()
+	end)
+	if onWheel then
+		e:EnableMouseWheel(true)
+		e:SetScript("OnMouseWheel", function(_, delta)
+			if not e:HasFocus() then
+				engine:Input()
+				onWheel(delta)
+			end
+		end)
+	end
+	return e
+end
+
+local function toggle(parent, onClick)
+	local b = CreateFrame("Button", nil, parent)
+	b:SetSize(10, 14)
+	local t = text(b)
+	t:SetPoint("LEFT")
+	b.text = t
+	b:SetScript("OnClick", function()
+		engine:Input()
+		onClick()
+	end)
+	b:SetHighlightTexture("Interface\\Buttons\\UI-Listbox-Highlight", "ADD")
+	return b
+end
+
+local function itemName(id)
+	local name = C_Item.GetItemNameByID(id) -- may be nil until GET_ITEM_INFO_RECEIVED
+	return name or ("item " .. id)
+end
+
+-- The one press: called only from the button's own click and wheel handlers.
+local function press()
+	if boxHasKeyboard() then
+		engine:Note(engine.env.now(), "press", "result=box-has-keyboard")
+		return
+	end
+	engine:Press()
+end
+
+function Panel:Build(e, saved)
+	engine, db = e, saved
+	f = CreateFrame("Frame", "GobblinBuyPanel", UIParent)
+	f:SetSize(WIDTH, 420)
+	f:SetFrameStrata("HIGH")
+	f:SetClampedToScreen(true)
+	f:SetMovable(true)
+	f:EnableMouse(true)
+	f:Hide()
+	color(f:CreateTexture(nil, "BACKGROUND"), 0.04, 0.04, 0.05, 0.93):SetAllPoints()
+	local edge = color(f:CreateTexture(nil, "BORDER"), 0.42, 0.35, 0.23, 1)
+	edge:SetPoint("TOPLEFT", -2, 2)
+	edge:SetPoint("BOTTOMRIGHT", 2, -2)
+	edge:SetDrawLayer("BACKGROUND", -1)
+
+	-- title bar: drag to move
+	local bar = CreateFrame("Frame", nil, f)
+	bar:SetPoint("TOPLEFT")
+	bar:SetPoint("TOPRIGHT")
+	bar:SetHeight(22)
+	color(bar:CreateTexture(nil, "ARTWORK"), 0.2, 0.16, 0.1, 1):SetAllPoints()
+	bar:EnableMouse(true)
+	bar:RegisterForDrag("LeftButton")
+	bar:SetScript("OnDragStart", function() f:StartMoving() end)
+	bar:SetScript("OnDragStop", function()
+		f:StopMovingOrSizing()
+		db.pos = { x = f:GetLeft(), y = f:GetTop() }
+	end)
+	local title = text(bar, "GameFontNormal")
+	title:SetPoint("LEFT", 8, 0)
+	title:SetText(L.TITLE)
+	local close = CreateFrame("Button", nil, bar, "UIPanelCloseButton")
+	close:SetSize(22, 22)
+	close:SetPoint("RIGHT", 2, 0)
+	local hint = text(bar)
+	hint:SetPoint("RIGHT", close, "LEFT", -2, 0)
+	hint:SetTextColor(0.6, 0.6, 0.6)
+	hint:SetText(L.DRAG)
+
+	-- top left: item, button, cap, order %
+	f.item = text(f, "GameFontNormalLarge")
+	f.item:SetPoint("TOPLEFT", 8, -30)
+	f.item:SetWidth(190)
+	f.item:SetJustifyH("LEFT")
+	f.item:SetWordWrap(false)
+
+	local b = CreateFrame("Button", "GobblinBuyButton", f)
+	b:SetSize(190, 56)
+	b:SetPoint("TOPLEFT", 8, -52)
+	b.bg = color(b:CreateTexture(nil, "BACKGROUND"), 0.6, 0.08, 0.08, 1)
+	b.bg:SetAllPoints()
+	color(b:CreateTexture(nil, "HIGHLIGHT"), 1, 1, 1, 0.12):SetAllPoints()
+	b.label = text(b, "GameFontHighlightLarge", 18)
+	b.label:SetPoint("CENTER", 0, 6)
+	b.hint = text(b)
+	b.hint:SetPoint("CENTER", 0, -14)
+	b.hint:SetTextColor(1, 0.82, 0.82)
+	b.hint:SetText(L.BUTTON_HINT)
+	b:RegisterForClicks("LeftButtonDown")
+	b:SetScript("OnClick", press)
+	b:EnableMouseWheel(true)
+	b:SetScript("OnMouseWheel", press)
+	f.button = b
+
+	local capFrame = CreateFrame("Frame", nil, f)
+	capFrame:SetSize(130, 38)
+	capFrame:SetPoint("TOPLEFT", b, "BOTTOMLEFT", 0, -6)
+	color(capFrame:CreateTexture(nil, "BACKGROUND"), 0, 0, 0, 1):SetAllPoints()
+	local capLabel = text(capFrame)
+	capLabel:SetPoint("TOPLEFT", 4, -2)
+	capLabel:SetTextColor(0.65, 0.65, 0.65)
+	capLabel:SetText(L.CAP_LABEL)
+	f.capBig = text(capFrame, "GameFontNormalLarge", 17)
+	f.capBig:SetPoint("BOTTOMLEFT", 4, 3)
+	capFrame:EnableMouseWheel(true)
+	capFrame:SetScript("OnMouseWheel", function(_, delta)
+		engine:Input()
+		if engine.selected then engine:WheelCap(engine.selected, delta, IsShiftKeyDown()) end
+	end)
+
+	local orderLabel = text(f)
+	orderLabel:SetPoint("TOPLEFT", capFrame, "TOPRIGHT", 10, -2)
+	orderLabel:SetTextColor(0.65, 0.65, 0.65)
+	orderLabel:SetText(L.ORDER_LABEL)
+	f.order = editBox(f, 46, function(t) engine:SetOrderPct(tonumber(t)) end,
+		function(delta) engine:WheelOrderPct(delta, IsShiftKeyDown()) end)
+	f.order:SetPoint("TOPLEFT", orderLabel, "BOTTOMLEFT", 0, -4)
+
+	-- top right: preview of the selected item's listing
+	local pv = CreateFrame("Frame", nil, f)
+	pv:SetPoint("TOPLEFT", 206, -30)
+	pv:SetSize(WIDTH - 214, 118)
+	color(pv:CreateTexture(nil, "BACKGROUND"), 0.02, 0.02, 0.02, 1):SetAllPoints()
+	local cols = { { L.COL_EACH, 4, 96, "LEFT" }, { L.COL_QTY, 100, 36 }, { L.COL_UNITS, 140, 50 }, { L.COL_COST, 192, 60 } }
+	f.preview = {}
+	for r = 0, PREVIEW_ROWS do
+		local row = {}
+		for c, col in ipairs(cols) do
+			local fs = text(pv)
+			fs:SetPoint("TOPLEFT", col[2], -3 - r * 16)
+			fs:SetWidth(col[3])
+			fs:SetJustifyH(col[4] or "RIGHT")
+			if r == 0 then
+				fs:SetText(col[1])
+				fs:SetTextColor(0.6, 0.6, 0.6)
+			end
+			row[c] = fs
+		end
+		if r > 0 then f.preview[r] = row end
+	end
+
+	-- the checklist
+	local listTop = -156
+	local heads = { { "", 8 }, { L.LIST_ITEM, 26 }, { L.LIST_LOW, 160 }, { L.LIST_CAP, 236 }, { L.LIST_STEADY, 314 }, { L.LIST_MIN, 392 } }
+	for _, h in ipairs(heads) do
+		local fs = text(f)
+		fs:SetPoint("TOPLEFT", h[2], listTop)
+		fs:SetTextColor(0.6, 0.6, 0.6)
+		fs:SetText(h[1])
+	end
+	-- scroll: the wheel over a row (not over its cap box, which steps the cap) or the arrows
+	local function scrollList(delta)
+		listOffset = listOffset - delta
+		dirty = true
+	end
+	local function arrow(label, delta, x)
+		local b = CreateFrame("Button", nil, f)
+		b:SetSize(14, 14)
+		b:SetPoint("TOPLEFT", x, listTop + 2)
+		local t = text(b)
+		t:SetAllPoints()
+		t:SetText(label)
+		b:SetScript("OnClick", function() engine:Input(); scrollList(delta) end)
+		return b
+	end
+	f.listUp = arrow("^", 1, WIDTH - 22)
+	f.listDown = arrow("v", -1, WIDTH - 10)
+	f.listRange = text(f)
+	f.listRange:SetPoint("TOPRIGHT", f, "TOPLEFT", WIDTH - 26, listTop)
+	f.listRange:SetJustifyH("RIGHT")
+	f.rows = {}
+	for i = 1, MAX_ROWS do
+		local y = listTop - 14 - (i - 1) * 20
+		local row = CreateFrame("Frame", nil, f)
+		row:SetPoint("TOPLEFT", 4, y)
+		row:SetSize(WIDTH - 8, 20)
+		row:EnableMouseWheel(true)
+		row:SetScript("OnMouseWheel", function(_, delta) scrollList(delta) end)
+		row.sel = color(row:CreateTexture(nil, "BACKGROUND"), 1, 0.82, 0, 0.12)
+		row.sel:SetAllPoints()
+		-- bait: a green bar that pulses behind the row while the item is at or under its cap
+		row.baitBar = color(row:CreateTexture(nil, "BORDER"), 0.1, 1, 0.1, 1)
+		row.baitBar:SetAllPoints()
+		row.baitBar:Hide()
+		row.baitPulse = row.baitBar:CreateAnimationGroup()
+		row.baitPulse:SetLooping("BOUNCE")
+		local fade = row.baitPulse:CreateAnimation("Alpha")
+		fade:SetFromAlpha(0.08)
+		fade:SetToAlpha(0.4)
+		fade:SetDuration(0.5)
+		-- a drop under way (REQ-65): an orange bar that pulses behind the row, ticked or not
+		row.dropBar = color(row:CreateTexture(nil, "BORDER"), 1, 0.65, 0.1, 1)
+		row.dropBar:SetAllPoints()
+		row.dropBar:Hide()
+		row.dropPulse = row.dropBar:CreateAnimationGroup()
+		row.dropPulse:SetLooping("BOUNCE")
+		local dfade = row.dropPulse:CreateAnimation("Alpha")
+		dfade:SetFromAlpha(0.08)
+		dfade:SetToAlpha(0.45)
+		dfade:SetDuration(0.4)
+		row.check = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
+		row.check:SetSize(20, 20)
+		row.check:SetPoint("LEFT", 0, 0)
+		row.check:SetScript("OnClick", function(self)
+			engine:Input()
+			engine:SetChecked(row.id, self:GetChecked())
+		end)
+		row.name = CreateFrame("Button", nil, row)
+		row.name:SetPoint("LEFT", 22, 0)
+		row.name:SetSize(130, 18)
+		row.name.text = text(row.name)
+		row.name.text:SetAllPoints()
+		row.name.text:SetJustifyH("LEFT")
+		row.name:SetScript("OnClick", function()
+			engine:Input()
+			engine:Select(row.id)
+		end)
+		row.low = text(row)
+		row.low:SetPoint("LEFT", 156, 0)
+		row.low:SetWidth(78)
+		row.low:SetWordWrap(false)
+		row.low:SetJustifyH("LEFT")
+		row.cap = editBox(row, 70, function(t)
+			local v = Money.Parse(t)
+			if v == false then
+				engine:SetCap(row.id, nil) -- empty box: monitored only
+			elseif v then
+				engine:SetCap(row.id, v)
+			end
+		end, function(delta) engine:WheelCap(row.id, delta, IsShiftKeyDown()) end)
+		row.cap:SetPoint("LEFT", 232, 0)
+		row.suggest = text(row)
+		row.suggest:SetPoint("LEFT", 310, 0)
+		row.suggest:SetWidth(74)
+		row.suggest:SetJustifyH("LEFT")
+		row.min = editBox(row, 34, function(t) engine:SetMin(row.id, tonumber(t)) end)
+		row.min:SetPoint("LEFT", 388, 0)
+		row.remove = CreateFrame("Button", nil, row)
+		row.remove:SetSize(16, 16)
+		row.remove:SetPoint("LEFT", 428, 0)
+		local x = text(row.remove)
+		x:SetAllPoints()
+		x:SetText("|cffcc3333x|r")
+		row.remove:SetScript("OnClick", function()
+			engine:Input()
+			engine:RemoveItem(row.id)
+		end)
+		f.rows[i] = row
+	end
+
+	-- add an item: typed number or name, a shift-click while armed, or the item the auction house shows
+	local addY = listTop - 14 - MAX_ROWS * 20 - 6
+	local addLabel = text(f)
+	addLabel:SetPoint("TOPLEFT", 8, addY - 2)
+	addLabel:SetText(L.ADD)
+	f.add = editBox(f, WIDTH - 170, function(t)
+		Panel:AddFromText(t)
+		f.add:SetText("")
+	end)
+	f.add:SetJustifyH("LEFT")
+	f.add:SetPoint("TOPLEFT", addLabel, "TOPRIGHT", 6, 2)
+	-- clicking into the box arms it: a shift-clicked item in the next ARM_MS is added at once, even if
+	-- Blizzard's link code has moved the keyboard to the auction house search box by then
+	f.add:HookScript("OnEditFocusGained", function()
+		armedUntil = engine.env.now() + ARM_MS
+		dirty = true
+	end)
+	f.addAH = CreateFrame("Button", "GobblinBuyAddAHButton", f, "UIPanelButtonTemplate")
+	f.addAH:SetSize(80, 20)
+	f.addAH:SetPoint("LEFT", f.add, "RIGHT", 6, 0)
+	f.addAH:SetText(L.ADD_AH)
+	f.addAH:SetScript("OnClick", function()
+		engine:Input()
+		Panel:AddShownInAuctionHouse()
+	end)
+	f.addMsg = text(f)
+	f.addMsg:SetPoint("TOPLEFT", 8, addY - 18)
+	f.addMsg:SetWidth(WIDTH - 16)
+	f.addMsg:SetJustifyH("LEFT")
+	f.addMsg:SetWordWrap(false)
+	local function takeLink(link)
+		local id = link and tonumber(link:match("item:(%d+)"))
+		if not id or not f:IsShown() then return end
+		if not (f.add:HasFocus() or engine.env.now() < armedUntil) then return end
+		armedUntil = 0
+		f.add:SetText("")
+		f.add:ClearFocus()
+		Panel:AddID(id)
+	end
+	if ChatFrameUtil and ChatFrameUtil.InsertLink then
+		hooksecurefunc(ChatFrameUtil, "InsertLink", takeLink)
+	elseif ChatEdit_InsertLink then
+		hooksecurefunc("ChatEdit_InsertLink", takeLink)
+	end
+
+	-- status line
+	f.status = text(f)
+	f.status:SetPoint("TOPLEFT", 8, addY - 34)
+	f.last = text(f)
+	f.last:SetPoint("TOPRIGHT", -8, addY - 34)
+	f.last:SetWidth(280)
+	f.last:SetJustifyH("RIGHT")
+	f.last:SetWordWrap(false)
+
+	-- temporary switches
+	local swTitle = text(f)
+	swTitle:SetPoint("TOPLEFT", 8, addY - 54)
+	swTitle:SetTextColor(1, 0.62, 0.18)
+	swTitle:SetText(L.SWITCHES)
+	f.swBuy = toggle(f, function() engine:SetBuyMode(not engine.buyMode) end)
+	f.swBuy:SetPoint("TOPLEFT", 8, addY - 68)
+	f.swDry = toggle(f, function() engine:SetDryRun(not engine.dryRun) end)
+	f.swDry:SetPoint("TOPLEFT", 120, addY - 68)
+	f.swConfirm = toggle(f, function()
+		engine:SetConfirmMode(engine.db.confirmMode == "self" and "press" or "self")
+	end)
+	f.swConfirm:SetPoint("TOPLEFT", 232, addY - 68)
+	-- the search menu (REQ-63, 0.1.27.7): what the list search covers besides the user's list. A click opens
+	-- the list of groups under it; a click on one picks it and closes the list.
+	f.swSearch = toggle(f, function() f.searchMenu:SetShown(not f.searchMenu:IsShown()) end)
+	f.swSearch:SetPoint("TOPLEFT", 8, addY - 84)
+	local menu = CreateFrame("Frame", nil, f)
+	menu:SetFrameStrata("DIALOG")
+	menu:SetPoint("TOPLEFT", f.swSearch, "BOTTOMLEFT", 0, -2)
+	menu:SetSize(140, #ns.GROUPS * 16 + 4)
+	local bg = menu:CreateTexture(nil, "BACKGROUND")
+	bg:SetAllPoints()
+	bg:SetColorTexture(0, 0, 0, 0.9)
+	menu.options = {}
+	for i, g in ipairs(ns.GROUPS) do
+		local o = toggle(menu, function()
+			engine:SetSearchGroup(g.key)
+			menu:Hide()
+		end)
+		o:SetPoint("TOPLEFT", 4, -2 - (i - 1) * 16)
+		o.key = g.key
+		o.text:SetText(g.name)
+		o:SetWidth(132)
+		menu.options[i] = o
+	end
+	menu:Hide()
+	f.searchMenu = menu
+	-- the prospects window (REQ-65): how many prospects have a drop under way; a click opens or closes it
+	f.swProspects = toggle(f, function() ns.Prospects:Toggle() end)
+	f.swProspects:SetPoint("TOPLEFT", 260, addY - 100)
+	-- the background search (REQ-59, 0.1.27.5): remembered over a reload since 0.1.27.7, every 1 s when on
+	f.swWatch = toggle(f, function() engine:SetWatch(not engine.watchOn) end)
+	f.swWatch:SetPoint("TOPLEFT", 8, addY - 100)
+	-- the rotation keys, as bound in the game's Key Bindings menu (refreshed on UPDATE_BINDINGS)
+	f.keys = text(f)
+	f.keys:SetPoint("TOPLEFT", 8, addY - 118)
+	f.keys:SetWidth(WIDTH - 16)
+	f.keys:SetJustifyH("LEFT")
+	f.keys:SetWordWrap(false)
+	self:KeysChanged()
+	f:SetHeight(-(addY - 136))
+
+	-- refresh on change, and four times a second for the search count and the waits
+	local since = 0
+	f:SetScript("OnUpdate", function(_, elapsed)
+		since = since + elapsed
+		if dirty or since >= 0.25 then
+			since = 0
+			Panel:Refresh()
+		end
+	end)
+	self:Place()
+end
+
+-- First time: beside the auction house window (its position is read, nothing else). After that, where the user left it.
+function Panel:Place()
+	f:ClearAllPoints()
+	if db.pos then
+		f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", db.pos.x, db.pos.y)
+	elseif AuctionHouseFrame and AuctionHouseFrame:GetRight() then
+		f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", AuctionHouseFrame:GetRight() + 8, AuctionHouseFrame:GetTop())
+	else
+		f:SetPoint("CENTER", UIParent, "CENTER", 300, 0)
+	end
+end
+
+function Panel:MarkDirty()
+	dirty = true
+end
+
+function Panel:Open()
+	if not db.pos then self:Place() end
+	f:Show()
+	dirty = true
+end
+
+function Panel:Close()
+	f:Hide()
+end
+
+function Panel:Toggle()
+	f:SetShown(not f:IsShown())
+	dirty = true
+end
+
+local function setToggle(b, fmt, value)
+	b.text:SetText(fmt:format(value))
+	b:SetWidth(b.text:GetStringWidth() + 4)
+end
+
+local STATE = {
+	ready = L.STATE_READY, reading = L.STATE_READING, asking = L.STATE_ASKING,
+	buying = L.STATE_BUYING, settling = L.STATE_WAITING, quoted = L.STATE_QUOTED,
+}
+
+-- Adds one item by number; says what happened under the add box and in the log.
+function Panel:AddID(id)
+	local now = engine.env.now()
+	local msg
+	if engine:Item(id) then
+		msg = L.ADD_ALREADY:format(itemName(id))
+	elseif #engine.db.items >= ns.LIMITS.LIST_MAX then
+		msg = L.LIST_FULL:format(ns.LIMITS.LIST_MAX)
+	else
+		engine:AddItem(id)
+		msg = L.ADDED:format(itemName(id))
+	end
+	addMsg = msg
+	engine:Note(now, "add", "item=" .. id .. " " .. msg)
+	dirty = true
+	return msg
+end
+
+-- Typed text: an item link, an item number, or an item name the client already knows.
+function Panel:AddFromText(t)
+	t = strtrim(t or "")
+	if t == "" then return nil end
+	local id = tonumber(t:match("item:(%d+)") or t:match("^(%d+)$"))
+	if not id and C_Item and C_Item.GetItemInfoInstant then
+		id = C_Item.GetItemInfoInstant(t)
+	end
+	if not id then
+		addMsg = L.ADD_NOT_FOUND:format(t)
+		engine:Note(engine.env.now(), "add", "not-found " .. addMsg)
+		dirty = true
+		return addMsg
+	end
+	return self:AddID(id)
+end
+
+-- The commodity Blizzard's auction house is showing (read only; nothing in its window is changed).
+function Panel:AddShownInAuctionHouse()
+	local ah = AuctionHouseFrame
+	local buy = ah and ah.CommoditiesBuyFrame
+	local id = buy and buy:IsShown() and buy.GetItemID and buy:GetItemID()
+	if not id then
+		local items = ah and ah.ItemBuyFrame
+		addMsg = (items and items:IsShown()) and L.ADD_NOT_COMMODITY or L.ADD_AH_NONE
+		dirty = true
+		return addMsg
+	end
+	return self:AddID(id)
+end
+
+function Panel:Refresh()
+	dirty = false
+	local e = engine
+	local items = e.db.items
+	local now = e.env.now()
+	local sel, selIndex = nil, 0
+	if e.selected then sel, selIndex = e:Item(e.selected) end
+
+	-- header and button
+	if sel then
+		f.item:SetText("|cff1eff00" .. itemName(sel.id) .. "|r  |cffaaaaaa" .. L.OF:format(selIndex, #items) .. "|r")
+	else
+		f.item:SetText("|cffaaaaaa" .. L.NO_ITEM .. "|r")
+	end
+	local state
+	if not e.buyMode then
+		state = L.STATE_OFF
+	elseif e.phase == "ready" and (now < e.notBefore or now < e.askNotBefore or e.holdUntilReady) then
+		state = L.STATE_WAITING
+	else
+		state = STATE[e.phase] or e.phase
+	end
+	f.button.label:SetText(state)
+	if e.buyMode then f.button.bg:SetColorTexture(0.6, 0.08, 0.08, 1) else f.button.bg:SetColorTexture(0.25, 0.25, 0.25, 1) end
+
+	f.capBig:SetText(sel and sel.cap and Money.Format(sel.cap) or ("|cff888888" .. L.CAP_NONE .. "|r"))
+	if not f.order:HasFocus() then f.order:SetText(tostring(e.db.orderPct)) end
+
+	-- preview
+	local read = sel and e.reads[sel.id]
+	local pv = read and ns.Order.Preview(read.rows, sel.cap, e:Ghosts(sel.id)) or {}
+	for i, row in ipairs(f.preview) do
+		local p = pv[i]
+		if p then
+			local r, g, b = 1, 1, 1
+			local tag = ""
+			if p.ghost then -- left out of plans (legacy #11): grey, not counted to here
+				r, g, b, tag = 0.5, 0.5, 0.5, " " .. L.GHOST
+			elseif p.blocked then
+				r, g, b, tag = 1, 0.23, 0.23, " " .. L.BLOCKED
+			end
+			row[1]:SetText(Money.Format(p.unitPrice) .. tag)
+			row[2]:SetText(p.quantity)
+			row[3]:SetText(p.ghost and "-" or p.units)
+			row[4]:SetText(p.ghost and "-" or Money.Format(p.cost))
+			for _, fs in ipairs(row) do fs:SetTextColor(r, g, b) end
+		else
+			for _, fs in ipairs(row) do fs:SetText("") end
+		end
+	end
+
+	-- checklist: 8 rows of the list in its shown order (REQ-66), scrolled; a new alert goes back to the top
+	local shown = e:Shown(now)
+	if e.alertSeq ~= seenAlerts or e.baitSeq ~= f.seenBaits then
+		seenAlerts, f.seenBaits, listOffset = e.alertSeq, e.baitSeq, 0
+	end
+	listOffset = math.max(0, math.min(listOffset, #shown - MAX_ROWS))
+	f.listRange:SetText(#shown > MAX_ROWS and L.LIST_RANGE:format(listOffset + 1, listOffset + MAX_ROWS, #shown) or "")
+	for i, row in ipairs(f.rows) do
+		local it = shown[listOffset + i]
+		if it then
+			row.id = it.id
+			row:Show()
+			row.sel:SetShown(it.id == e.selected)
+			row.check:SetChecked(it.checked)
+			local bait = e.bait[it.id]
+			local low = e.lowest[it.id]
+			local fromRead = e.reads[it.id] and ns.Order.sortedRows(e.reads[it.id].rows)[1]
+			-- the "alert price" column (REQ-66, user 2026-12-11): the price of the item's last alert and its % profit
+			-- after the cut, green while the bait or drop is under way, plain once it went. Before the item's
+			-- first alert of the session: the lowest price now, in grey. The steady column sits next to it.
+			local lastPrice, pct, under = e:LastAlert(it.id, now)
+			local lowText
+			if lastPrice then
+				lowText = Money.Format(lastPrice)
+				if pct then
+					lowText = lowText .. (pct >= 0 and " |cff33ff33+" or " |cffff5555") .. pct .. "%|r"
+				end
+			else
+				lowText = "|cff777777" .. Money.Format((fromRead and fromRead.unitPrice) or (low and low.price)) .. "|r"
+			end
+			if bait or under then
+				row.name.text:SetText(bait and ("|cff33ff33" .. itemName(it.id) .. "|r") or itemName(it.id))
+				row.low:SetText("|cff33ff33" .. Money.Format(lastPrice or bait.price) .. "|r" .. (lowText:match(" |c.*$") or ""))
+			else
+				row.name.text:SetText(itemName(it.id))
+				row.low:SetText(lowText)
+			end
+			if bait then
+				row.baitBar:Show()
+				if not row.baitPulse:IsPlaying() then row.baitPulse:Play() end
+			else
+				row.baitPulse:Stop()
+				row.baitBar:Hide()
+			end
+			local dropping = not bait and e:Dropping(it.id, now)
+			if dropping then
+				row.dropBar:Show()
+				if not row.dropPulse:IsPlaying() then row.dropPulse:Play() end
+			else
+				row.dropPulse:Stop()
+				row.dropBar:Hide()
+			end
+			if not row.cap:HasFocus() then row.cap:SetText(it.cap and Money.Format(it.cap) or "") end
+			local steady = e.drops:Steady(it.id, now) -- REQ-66: as the prospects window works it out
+			row.suggest:SetText(steady and Money.Format(steady) or "|cff777777-|r")
+			if not row.min:HasFocus() then row.min:SetText(tostring(it.min or 1)) end
+		else
+			row.id = nil
+			row.baitPulse:Stop()
+			row.dropPulse:Stop()
+			row:Hide()
+		end
+	end
+
+	-- add box: armed hint, last answer
+	local armed = now < armedUntil
+	if armed and f.add:GetText() == "" and not f.add:HasFocus() then
+		f.addMsg:SetText("|cffffd100" .. L.ADD_ARMED:format(math.ceil((armedUntil - now) / 1000)) .. "|r")
+	elseif armed and f.add:GetText() == "" then
+		f.addMsg:SetText("|cffffd100" .. L.ADD_HINT .. "|r")
+	else
+		f.addMsg:SetText(addMsg or ("|cff888888" .. L.ADD_HINT .. "|r"))
+	end
+
+	-- status and switches
+	f.status:SetText(L.SEARCHES:format(e.budget:Count(now), ns.LIMITS.SEARCHES_PER_MINUTE))
+	-- why the selected item's last read gives no order, in plain words; else the last log line
+	local why, a, b = e:NoOrder(now)
+	local text = why and L.WHY[why]
+	if why == "none-under-cap" then
+		text = a and text:format(Money.Format(a)) or L.WHY["none-listed"]
+	elseif why == "under-min" then
+		text = text:format(a, b)
+	elseif why == "all-ghosts" then
+		text = text:format(a)
+	end
+	f.last:SetText(text and ("|cffffaa00" .. text .. "|r") or e.lastResult or "")
+	setToggle(f.swBuy, L.SW_BUY, e.buyMode and L.ON or L.OFF)
+	setToggle(f.swDry, L.SW_DRY, e.dryRun and L.ON or L.OFF)
+	setToggle(f.swConfirm, L.SW_CONFIRM, e.db.confirmMode == "self" and L.SW_CONFIRM_SELF or L.SW_CONFIRM_PRESS)
+	setToggle(f.swWatch, L.SW_WATCH, e.watchOn and L.ON or L.OFF)
+	local g = ns.Group(e.db.searchGroup) or ns.GROUPS[1]
+	setToggle(f.swSearch, L.SW_SEARCH, g.name .. " (" .. #e:SearchIDs() .. ")")
+	setToggle(f.swProspects, L.SW_PROSPECTS, e:ProspectCount(now))
+	if ns.Prospects then ns.Prospects:Refresh() end
+end
+
+-- The key bound to a Bindings.xml action, as the game names it (e.g. "Tab"), or nil.
+local function boundKey(action)
+	local key = GetBindingKey(action)
+	if not key then return nil end
+	return "|cffffd100" .. (GetBindingText and GetBindingText(key) or key) .. "|r"
+end
+
+-- Shows the rotation keys. Called once at build and on every UPDATE_BINDINGS.
+function Panel:KeysChanged()
+	if not f then return end
+	local nextKey, prevKey = boundKey("GOBBLINBUY_NEXT"), boundKey("GOBBLINBUY_PREV")
+	if not nextKey and ns.defaultKeyOn then nextKey = ns.DEFAULT_NEXT_KEY end
+	if nextKey or prevKey then
+		local none = "|cff888888" .. L.NO_KEY .. "|r"
+		f.keys:SetText(L.KEYS:format(nextKey or none, prevKey or none))
+	else
+		f.keys:SetText("|cff888888" .. L.KEYS_NONE .. "|r")
+	end
+end
