@@ -1195,38 +1195,19 @@ end
 
 -- The list in the order the panel shows it (REQ-66, user 2026-12-11: "recent baits need to go to the top"):
 -- the items with a bait or a drop under way first, newest alert first, then the rest in the user's order.
-function Engine:Shown(now)
-	local hot, rest = {}, {}
-	for i, it in ipairs(self.db.items) do
-		local b, d = self.bait[it.id], self:Dropping(it.id, now)
-		local at = math.max(b and b.at or -math.huge, d and d.at or -math.huge)
-		if at > -math.huge then hot[#hot + 1] = { it = it, at = at, i = i } else rest[#rest + 1] = it end
-	end
-	table.sort(hot, function(a, b)
-		if a.at ~= b.at then return a.at > b.at end
-		return a.i < b.i
-	end)
-	local out = {}
-	for _, h in ipairs(hot) do out[#out + 1] = h.it end
-	for _, it in ipairs(rest) do out[#out + 1] = it end
-	return out
+function Engine:Shown()
+	return self.db.items
 end
 
--- The checked-item key (REQ-66, user 2026-12-11: "I need a key to rotate through checked items"): the next
--- checked item in the panel's order, cap or not, wrapping round. After a new alert the next press starts at
--- the top, where the alert is. Sends nothing to the game.
+-- Cycle through checked items in saved watchlist order.
 function Engine:RotateChecked()
 	local now = self.env.now()
 	self.lastInputAt = now
-	local shown = self:Shown(now)
+	local shown = self:Shown()
 	local n, at = #shown, 0
-	local seq = self.alertSeq .. ":" .. self.baitSeq
-	if seq == self.checkedSeq then
-		for i, it in ipairs(shown) do
-			if it.id == self.selected then at = i end
-		end
+	for i, it in ipairs(shown) do
+		if it.id == self.selected then at = i; break end
 	end
-	self.checkedSeq = seq
 	for k = 1, n do
 		local i = (at - 1 + k) % n + 1
 		local it = shown[i]

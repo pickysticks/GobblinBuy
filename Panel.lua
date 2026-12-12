@@ -19,7 +19,6 @@ local armedUntil = 0       -- ms: a shift-clicked item before this is added
 local ARM_MS = 15000
 local addMsg = nil         -- the last answer to an add
 local listOffset = 0       -- the list's scroll: rows hidden above the first shown
-local seenAlerts = 0       -- the engine's alert count at the last refresh: a new alert scrolls to the top
 local focusCount = 0 -- how many of the panel's boxes have the keyboard (0 or 1)
 
 local function color(tex, r, g, b, a)
@@ -592,11 +591,8 @@ function Panel:Refresh()
 		end
 	end
 
-	-- checklist: 8 rows of the list in its shown order (REQ-66), scrolled; a new alert goes back to the top
-	local shown = e:Shown(now)
-	if e.alertSeq ~= seenAlerts or e.baitSeq ~= f.seenBaits then
-		seenAlerts, f.seenBaits, listOffset = e.alertSeq, e.baitSeq, 0
-	end
+	-- Keep the watchlist and scroll position stable as market signals change.
+	local shown = e:Shown()
 	listOffset = math.max(0, math.min(listOffset, #shown - MAX_ROWS))
 	f.listRange:SetText(#shown > MAX_ROWS and L.LIST_RANGE:format(listOffset + 1, listOffset + MAX_ROWS, #shown) or "")
 	for i, row in ipairs(f.rows) do
