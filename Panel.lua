@@ -9,6 +9,7 @@ local Panel = {}
 ns.Panel = Panel
 
 local WIDTH = 690
+local CAP_READOUT_WIDTH = 130
 local MAX_ROWS = 8 -- rows shown; the list holds ns.LIMITS.LIST_MAX and scrolls (REQ-66)
 local PREVIEW_ROWS = 6
 local FONT = "GameFontHighlightSmall"
@@ -171,10 +172,15 @@ function Panel:Build(e, saved)
 	f.button = b
 
 	local capFrame = CreateFrame("Frame", nil, f)
-	capFrame:SetSize(130, 38)
+	capFrame:SetSize(CAP_READOUT_WIDTH, 38)
 	capFrame:SetPoint("TOPLEFT", b, "BOTTOMLEFT", 0, -6)
 	color(capFrame:CreateTexture(nil, "BACKGROUND"), 0, 0, 0, 1):SetAllPoints()
+	f.steadyFill = color(capFrame:CreateTexture(nil, "ARTWORK"), 0.42, 0.27, 0.10, 0.8)
+	f.steadyFill:SetPoint("TOPLEFT")
+	f.steadyFill:SetPoint("BOTTOMLEFT")
+	f.steadyFill:Hide()
 	local capLabel = text(capFrame)
+	f.capLabel = capLabel
 	capLabel:SetPoint("TOPLEFT", 4, -2)
 	capLabel:SetTextColor(0.65, 0.65, 0.65)
 	capLabel:SetText("Effective cap")
@@ -564,13 +570,19 @@ function Panel:Refresh()
 	f.button.label:SetText(state)
 	if e.buyMode then f.button.bg:SetColorTexture(0.6, 0.08, 0.08, 1) else f.button.bg:SetColorTexture(0.25, 0.25, 0.25, 1) end
 
-	local effective = e:EffectiveCap(sel, now)
-	f.capBig:SetText(effective and Money.Format(effective) or "-")
+	local steady, remaining
+	if sel then steady, remaining = e.drops:Steady(sel.id, now) end
+	local effective = steady and e:EffectiveCap(sel, now, steady)
+	local width = remaining and CAP_READOUT_WIDTH * (1 - remaining / ns.LIMITS.STEADY_WARMUP) or 0
+	if width > 0 then f.steadyFill:SetWidth(width) end
+	f.steadyFill:SetShown(width > 0)
+	f.capLabel:SetText(remaining and "Steady warmup" or "Effective cap")
+	f.capBig:SetText(remaining and (math.ceil(remaining / 1000) .. "s") or (effective and Money.Format(effective) or "-"))
 	if not f.order:HasFocus() then f.order:SetText(tostring(e.db.orderPct)) end
 
 	-- preview
 	local read = sel and e.reads[sel.id]
-	local pv = read and ns.Order.Preview(read.rows, e:EffectiveCap(sel, now), e:Ghosts(sel.id)) or {}
+	local pv = read and ns.Order.Preview(read.rows, effective, e:Ghosts(sel.id)) or {}
 	for i, row in ipairs(f.preview) do
 		local p = pv[i]
 		if p then
