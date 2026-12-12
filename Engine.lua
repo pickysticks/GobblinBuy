@@ -1481,7 +1481,15 @@ function Engine:PurchaseEnded(now, ok, how)
 		self:TakeBought(a.itemID, a.quantity)
 	end
 	self:SetPhase("ready", now)
-	if ok and self.env.purchaseCoins then self.env.purchaseCoins() end
+	if ok and how == "event" and a.confirmed and not self.dryRun and self.env.purchaseCoins then
+		-- The success event has no receipt fields. Only use the confirmed total when
+		-- the observed debit agrees. Wallet updates can arrive after the event.
+		local total
+		if a.goldBefore and a.quoteTotal and a.goldBefore - self.env.gold() == a.quoteTotal then
+			total = a.quoteTotal
+		end
+		self.env.purchaseCoins(a.quantity, total, self.drops:Steady(a.itemID, now))
+	end
 end
 
 function Engine:OnPurchaseResult(ok)

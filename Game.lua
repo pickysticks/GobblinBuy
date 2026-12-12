@@ -48,8 +48,8 @@ local env = {
 	cancel = function()
 		C_AuctionHouse.CancelCommoditiesPurchase()
 	end,
-	purchaseCoins = function()
-		if ns.Panel then ns.Panel:PlayPurchaseCoins() end
+	purchaseCoins = function(quantity, total, steady)
+		if ns.Panel then ns.Panel:CelebratePurchase(quantity, total, steady) end
 	end,
 	changed = function()
 		if ns.Panel then ns.Panel:MarkDirty() end

@@ -109,6 +109,12 @@ end
 
 local COIN_COUNT, COIN_DURATION = 14, 0.85
 
+function Panel:CelebratePurchase(quantity, total, steady)
+	if not f or not f:IsVisible() then return end
+	local jackpot, saved = ns.ClassifyPayout(db.payout, quantity, total, steady)
+	f.payout:Play(jackpot, saved)
+end
+
 function Panel:PlayPurchaseCoins()
 	if not f or not f:IsVisible() then return end
 	f.coinTime = 0
@@ -507,10 +513,13 @@ function Panel:Build(e, saved)
 	f:SetHeight(closedHeight)
 
 	-- refresh on change, and four times a second for the search count and the waits
-	f:SetScript("OnHide", function() updatePurchaseCoins(COIN_DURATION) end)
+	f.payout = ns.NewPayout(f, bar, db, function() Panel:PlayPurchaseCoins() end,
+		function() updatePurchaseCoins(COIN_DURATION) end)
+	f:SetScript("OnHide", function() f.payout:Close() end)
 	local since = 0
 	f:SetScript("OnUpdate", function(_, elapsed)
 		updatePurchaseCoins(elapsed)
+		f.payout:Update(elapsed)
 		since = since + elapsed
 		if dirty or since >= 0.25 then
 			since = 0
