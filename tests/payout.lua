@@ -72,7 +72,7 @@ actions["Preview standard"]()
 assert(bursts==1 and sounds==1)
 actions["Preview jackpot"]()
 local allocated=widgets
-for i=1,4 do player:Update(.2); player:Play(true,20000) end
+for i=1,4 do player:Update(1.4); player:Play(true,20000) end
 assert(widgets==allocated and sounds==6 and stops==5)
 player:Update(5)
 assert(stops==6)
