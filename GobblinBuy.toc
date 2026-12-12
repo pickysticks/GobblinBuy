@@ -1,0 +1,19 @@
+## Interface: 16001
+## Title: Gobblin Buy
+## Notes: Buy mode for watched commodities: a small panel beside the auction house. Dry run is on at every load.
+## Version: 0.1.27.10
+## OptionalDeps: TradeSkillMaster
+## SavedVariables: GobblinBuyDB
+
+Strings.lua
+Waits.lua
+Money.lua
+Order.lua
+Budget.lua
+Groups.lua
+Drops.lua
+Log.lua
+Engine.lua
+Panel.lua
+Prospects.lua
+Game.lua
