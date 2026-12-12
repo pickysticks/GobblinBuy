@@ -30,7 +30,7 @@ function Drops:Add(id, now, price)
 	end
 end
 
--- Return the steady price, or nil and the remaining warmup in milliseconds if a sample exists.
+-- Return the steady price and latest sample time, or the remaining warmup as the second value.
 function Drops:Steady(id, now)
 	local s = self.samples[id]
 	if not s or #s == 0 then return nil end
@@ -45,7 +45,7 @@ function Drops:Steady(id, now)
 	local prices = {}
 	for i, x in ipairs(list) do prices[i] = x.price end
 	table.sort(prices)
-	return prices[math.floor((#prices + 1) / 2)]
+	return prices[math.floor((#prices + 1) / 2)], nil, list[#list].at
 end
 
 -- Whole percent profit of buying at `price` and reselling 1c under `steady` after the cut (may be negative).

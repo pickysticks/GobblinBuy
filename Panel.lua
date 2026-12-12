@@ -590,13 +590,22 @@ function Panel:Refresh()
 	f.button.label:SetText(state)
 	if e.buyMode then f.button.bg:SetColorTexture(0.6, 0.08, 0.08, 1) else f.button.bg:SetColorTexture(0.25, 0.25, 0.25, 1) end
 
-	local steady, remaining
-	if sel then steady, remaining = e.drops:Steady(sel.id, now) end
+	local steady, remaining, sampledAt
+	if sel then steady, remaining, sampledAt = e.drops:Steady(sel.id, now) end
 	local effective = steady and e:EffectiveCap(sel, now, steady)
-	local width = remaining and CAP_READOUT_WIDTH * (1 - remaining / ns.LIMITS.STEADY_WARMUP) or 0
-	if width > 0 then f.steadyFill:SetWidth(width) end
-	f.steadyFill:SetShown(width > 0)
-	f.capLabel:SetText(remaining and "Steady warmup" or "Effective cap")
+	local progress, caption = 0, "Effective cap"
+	if remaining then
+		progress = 1 - remaining / ns.LIMITS.STEADY_WARMUP
+		caption = "Steady warmup"
+	elseif sampledAt and e.watchOn then
+		local interval = math.min(ns.LIMITS.IDLE_INTERVAL_MAX, math.max(ns.LIMITS.IDLE_INTERVAL_MIN, e.db.idleInterval))
+		local age = math.max(0, now - sampledAt)
+		progress = math.min(1, age / (interval * 1000))
+		caption = progress < 1 and "Cap / Steady refresh" or ("Cap / Sample " .. math.floor(age / 1000) .. "s ago")
+	end
+	if progress > 0 then f.steadyFill:SetWidth(CAP_READOUT_WIDTH * progress) end
+	f.steadyFill:SetShown(progress > 0)
+	f.capLabel:SetText(caption)
 	f.capBig:SetText(remaining and (math.ceil(remaining / 1000) .. "s") or (effective and Money.Format(effective) or "-"))
 	if not f.order:HasFocus() then f.order:SetText(tostring(e.db.orderPct)) end
 
