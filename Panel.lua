@@ -8,9 +8,10 @@ local L, Money = ns.L, ns.Money
 local Panel = {}
 ns.Panel = Panel
 
-local WIDTH = 690
+local WIDTH = 750
 local CAP_READOUT_WIDTH = 130
-local MAX_ROWS = 8 -- rows shown; the list holds ns.LIMITS.LIST_MAX and scrolls (REQ-66)
+local DEFAULT_ROWS = 8
+local visibleRows = DEFAULT_ROWS
 local PREVIEW_ROWS = 6
 local FONT = "GameFontHighlightSmall"
 
@@ -182,18 +183,18 @@ function Panel:Build(e, saved)
 	local hint = text(bar)
 	hint:SetPoint("RIGHT", close, "LEFT", -2, 0)
 	hint:SetTextColor(0.6, 0.6, 0.6)
-	hint:SetText(L.DRAG)
+	hint:SetText("Drag title to move, corner to resize")
 
 	-- top left: item, button, cap, order %
 	f.item = text(f, "GameFontNormalLarge")
-	f.item:SetPoint("TOPLEFT", 8, -30)
+	f.item:SetPoint("TOPLEFT", 8, -58)
 	f.item:SetWidth(190)
 	f.item:SetJustifyH("LEFT")
 	f.item:SetWordWrap(false)
 
 	local b = CreateFrame("Button", "GobblinBuyButton", f)
 	b:SetSize(190, 56)
-	b:SetPoint("TOPLEFT", 8, -52)
+	b:SetPoint("TOPLEFT", 8, -80)
 	b.bg = color(b:CreateTexture(nil, "BACKGROUND"), 0.6, 0.08, 0.08, 1)
 	b.bg:SetAllPoints()
 	color(b:CreateTexture(nil, "HIGHLIGHT"), 1, 1, 1, 0.12):SetAllPoints()
@@ -246,8 +247,9 @@ function Panel:Build(e, saved)
 
 	-- top right: preview of the selected item's listing
 	local pv = CreateFrame("Frame", nil, f)
-	pv:SetPoint("TOPLEFT", 206, -30)
-	pv:SetSize(WIDTH - 214, 118)
+	pv:SetPoint("TOPLEFT", 206, -58)
+	pv:SetPoint("TOPRIGHT", f, "TOPRIGHT", -8, -58)
+	pv:SetHeight(118)
 	color(pv:CreateTexture(nil, "BACKGROUND"), 0.02, 0.02, 0.02, 1):SetAllPoints()
 	local cols = { { L.COL_EACH, 4, 135, "LEFT" }, { L.COL_QTY, 146, 65 }, { L.COL_UNITS, 225, 92 }, { L.COL_COST, 328, 132 } }
 	f.preview = {}
@@ -264,11 +266,11 @@ function Panel:Build(e, saved)
 			end
 			row[c] = fs
 		end
-		if r > 0 then f.preview[r] = row end
+		f.preview[r] = row
 	end
 
 	-- the checklist
-	local listTop = -156
+	local listTop = -184
 	local heads = { { "", 8 }, { L.LIST_ITEM, 26 }, { L.LIST_LOW, 160 }, { L.LIST_STEADY, 236 }, { "Discount", 396 }, { "Effective cap", 492 }, { L.LIST_MIN, 608 } }
 	for _, h in ipairs(heads) do
 		local fs = text(f)
@@ -284,7 +286,7 @@ function Panel:Build(e, saved)
 	local function arrow(label, delta, x)
 		local b = CreateFrame("Button", nil, f)
 		b:SetSize(14, 14)
-		b:SetPoint("TOPLEFT", x, listTop + 2)
+		b:SetPoint("TOPRIGHT", x - WIDTH, listTop + 2)
 		local t = text(b)
 		t:SetAllPoints()
 		t:SetText(label)
@@ -294,14 +296,15 @@ function Panel:Build(e, saved)
 	f.listUp = arrow("^", 1, WIDTH - 22)
 	f.listDown = arrow("v", -1, WIDTH - 10)
 	f.listRange = text(f)
-	f.listRange:SetPoint("TOPRIGHT", f, "TOPLEFT", WIDTH - 26, listTop)
+	f.listRange:SetPoint("TOPRIGHT", f, "TOPRIGHT", -40, listTop)
 	f.listRange:SetJustifyH("RIGHT")
 	f.rows = {}
-	for i = 1, MAX_ROWS do
+	for i = 1, ns.LIMITS.LIST_MAX do
 		local y = listTop - 14 - (i - 1) * 20
 		local row = CreateFrame("Button", nil, f)
 		row:SetPoint("TOPLEFT", 4, y)
-		row:SetSize(WIDTH - 8, 20)
+		row:SetPoint("TOPRIGHT", -4, y)
+		row:SetHeight(20)
 		row:RegisterForClicks("LeftButtonUp")
 		row:SetScript("OnClick", function()
 			engine:Input()
@@ -386,14 +389,18 @@ function Panel:Build(e, saved)
 	end
 
 	-- add an item: typed number or name, a shift-click while armed, or the item the auction house shows
-	local addY = listTop - 14 - MAX_ROWS * 20 - 6
+	local footer = CreateFrame("Frame", nil, f)
+	footer:SetPoint("BOTTOMLEFT")
+	footer:SetPoint("BOTTOMRIGHT")
+	footer:SetHeight(90)
 	local addLabel = text(f)
-	addLabel:SetPoint("TOPLEFT", 8, addY - 2)
+	addLabel:SetPoint("TOPLEFT", footer, "TOPLEFT", 8, -2)
 	addLabel:SetText(L.ADD)
 	f.add = editBox(f, WIDTH - 170, function(t)
 		Panel:AddFromText(t)
 		f.add:SetText("")
 	end)
+	f.add:SetPoint("TOPRIGHT", footer, "TOPRIGHT", -100, 0)
 	f.add:SetJustifyH("LEFT")
 	f.add:SetPoint("TOPLEFT", addLabel, "TOPRIGHT", 6, 2)
 	-- clicking into the box arms it: a shift-clicked item in the next ARM_MS is added at once, even if
@@ -411,7 +418,7 @@ function Panel:Build(e, saved)
 		Panel:AddShownInAuctionHouse()
 	end)
 	f.addMsg = text(f)
-	f.addMsg:SetPoint("TOPLEFT", 8, addY - 18)
+	f.addMsg:SetPoint("TOPLEFT", footer, "TOPLEFT", 8, -18)
 	f.addMsg:SetWidth(WIDTH - 16)
 	f.addMsg:SetJustifyH("LEFT")
 	f.addMsg:SetWordWrap(false)
@@ -432,28 +439,20 @@ function Panel:Build(e, saved)
 
 	-- status line
 	f.last = text(f)
-	f.last:SetPoint("TOPLEFT", 8, addY - 34)
+	f.last:SetPoint("TOPLEFT", footer, "TOPLEFT", 8, -34)
 	f.last:SetWidth(WIDTH - 16)
 	f.last:SetJustifyH("LEFT")
 	f.last:SetWordWrap(false)
 
 	-- temporary switches
-	local swTitle = text(f)
-	swTitle:SetPoint("TOPLEFT", 8, addY - 54)
-	swTitle:SetTextColor(1, 0.62, 0.18)
-	swTitle:SetText(L.SWITCHES)
 	f.swBuy = toggle(f, function() engine:SetBuyMode(not engine.buyMode) end)
-	f.swBuy:SetPoint("TOPLEFT", 8, addY - 68)
 	f.swDry = toggle(f, function() engine:SetDryRun(not engine.dryRun) end)
-	f.swDry:SetPoint("TOPLEFT", 120, addY - 68)
 	f.swConfirm = toggle(f, function()
 		engine:SetConfirmMode(engine.db.confirmMode == "self" and "press" or "self")
 	end)
-	f.swConfirm:SetPoint("TOPLEFT", 232, addY - 68)
 	-- the search menu (REQ-63, 0.1.27.7): what the list search covers besides the user's list. A click opens
 	-- the list of groups under it; a click on one picks it and closes the list.
 	f.swSearch = toggle(f, function() f.searchMenu:SetShown(not f.searchMenu:IsShown()) end)
-	f.swSearch:SetPoint("TOPLEFT", 8, addY - 84)
 	local menu = CreateFrame("Frame", nil, f)
 	menu:SetFrameStrata("DIALOG")
 	menu:SetPoint("TOPLEFT", f.swSearch, "BOTTOMLEFT", 0, -2)
@@ -477,20 +476,18 @@ function Panel:Build(e, saved)
 	f.searchMenu = menu
 	-- the prospects window (REQ-65): how many prospects have a drop under way; a click opens or closes it
 	f.swProspects = toggle(f, function() ns.Prospects:Toggle() end)
-	f.swProspects:SetPoint("TOPLEFT", 260, addY - 84)
 	-- the background search (REQ-59, 0.1.27.5): remembered over a reload since 0.1.27.7, every 1 s when on
 	f.swWatch = toggle(f, function() engine:SetWatch(not engine.watchOn) end)
-	f.swWatch:SetPoint("TOPLEFT", 370, addY - 68)
 	-- the rotation keys, as bound in the game's Key Bindings menu (refreshed on UPDATE_BINDINGS)
 	f.keys = text(f)
-	f.keys:SetPoint("TOPLEFT", 8, addY - 102)
+	f.keys:SetPoint("TOPLEFT", footer, "TOPLEFT", 8, -51)
 	f.keys:SetWidth(WIDTH - 16)
 	f.keys:SetJustifyH("LEFT")
 	f.keys:SetWordWrap(false)
 	self:KeysChanged()
-	local closedHeight = -(addY - 140)
+	local baseHeight = -listTop + 20 + DEFAULT_ROWS * 20 + 90
 	f.diagnostics = CreateFrame("Frame", nil, f)
-	f.diagnostics:SetPoint("TOPLEFT", 8, addY - 136)
+	f.diagnostics:SetPoint("TOPLEFT", footer, "TOPLEFT", 8, -89)
 	f.diagnostics:SetSize(WIDTH - 16, 50)
 	f.diagnostics:Hide()
 	f.status = text(f.diagnostics)
@@ -504,13 +501,61 @@ function Panel:Build(e, saved)
 		local expanded = not f.diagnostics:IsShown()
 		f.diagnostics:SetShown(expanded)
 		f.diagnosticsToggle.text:SetText(expanded and "v Diagnostics" or "> Diagnostics")
-		f:SetHeight(closedHeight + (expanded and 50 or 0))
+		local extra = expanded and 50 or 0
+		footer:SetHeight(90 + extra)
+		f:SetHeight(f:GetHeight() + (expanded and 50 or -50))
 		dirty = true
 	end)
-	f.diagnosticsToggle:SetPoint("TOPLEFT", 8, addY - 119)
+	f.diagnosticsToggle:SetPoint("TOPLEFT", footer, "TOPLEFT", 8, -70)
 	f.diagnosticsToggle:SetWidth(100)
 	f.diagnosticsToggle.text:SetText("> Diagnostics")
-	f:SetHeight(closedHeight)
+	local previous
+	for _, control in ipairs({ f.swBuy, f.swDry, f.swConfirm, f.swWatch, f.swSearch, f.swProspects }) do
+		if previous then control:SetPoint("LEFT", previous, "RIGHT", 4, 0)
+		else control:SetPoint("TOPLEFT", 6, -25) end
+		control:SetHeight(22)
+		control.tint = color(control:CreateTexture(nil, "BACKGROUND"), .16, .16, .19)
+		control.tint:SetAllPoints()
+		control.text:ClearAllPoints()
+		control.text:SetPoint("CENTER")
+		previous = control
+	end
+	f:SetResizable(true)
+	local minHeight = baseHeight - 4 * 20
+	if f.SetResizeBounds then f:SetResizeBounds(WIDTH, minHeight)
+	else f:SetMinResize(WIDTH, minHeight) end
+	local grip = CreateFrame("Button", nil, f)
+	grip:SetSize(20, 20)
+	grip:SetPoint("BOTTOMRIGHT")
+	grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
+	grip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
+	grip:SetScript("OnMouseDown", function(_, key)
+		if key == "LeftButton" then f:StartSizing("BOTTOMRIGHT") end
+	end)
+	grip:SetScript("OnMouseUp", function()
+		f:StopMovingOrSizing()
+		db.panelWidth = f:GetWidth()
+		db.panelHeight = f:GetHeight() - (f.diagnostics:IsShown() and 50 or 0)
+		db.pos = { x = f:GetLeft(), y = f:GetTop() }
+	end)
+	local function layout(_, width, height)
+		visibleRows = math.min(#f.rows, math.max(1, math.floor((height + listTop - 20 - footer:GetHeight()) / 20)))
+		local previewScale = (width - 214) / 476
+		for r = 0, PREVIEW_ROWS do
+			for c, col in ipairs(cols) do
+				local cell = f.preview[r][c]
+				cell:SetPoint("TOPLEFT", col[2] * previewScale, -3 - r * 16)
+				cell:SetWidth(col[3] * previewScale)
+			end
+		end
+		f.last:SetWidth(width - 16)
+		f.rawEvent:SetWidth(width - 16)
+		dirty = true
+	end
+	f:SetScript("OnSizeChanged", layout)
+	f:SetSize(math.max(WIDTH, tonumber(db.panelWidth) or WIDTH),
+		math.max(minHeight, tonumber(db.panelHeight) or baseHeight))
+	layout(f, f:GetWidth(), f:GetHeight())
 
 	-- refresh on change, and four times a second for the search count and the waits
 	f.payout = ns.NewPayout(f, bar, db, function() Panel:PlayPurchaseCoins() end,
@@ -562,7 +607,7 @@ end
 
 local function setToggle(b, fmt, value)
 	b.text:SetText(fmt:format(value))
-	b:SetWidth(b.text:GetStringWidth() + 4)
+	b:SetWidth(b.text:GetStringWidth() + 14)
 end
 
 local STATE = {
@@ -688,10 +733,10 @@ function Panel:Refresh()
 
 	-- Keep the watchlist and scroll position stable as market signals change.
 	local shown = e:Shown()
-	listOffset = math.max(0, math.min(listOffset, #shown - MAX_ROWS))
-	f.listRange:SetText(#shown > MAX_ROWS and L.LIST_RANGE:format(listOffset + 1, listOffset + MAX_ROWS, #shown) or "")
+	listOffset = math.max(0, math.min(listOffset, #shown - visibleRows))
+	f.listRange:SetText(#shown > visibleRows and L.LIST_RANGE:format(listOffset + 1, listOffset + visibleRows, #shown) or "")
 	for i, row in ipairs(f.rows) do
-		local it = shown[listOffset + i]
+		local it = i <= visibleRows and shown[listOffset + i]
 		if it then
 			row.id = it.id
 			row:Show()
@@ -777,10 +822,19 @@ function Panel:Refresh()
 		local event = e.lastResult
 		f.rawEvent:SetText(event ~= "" and event or "No event yet")
 	end
-	setToggle(f.swBuy, L.SW_BUY, e.buyMode and L.ON or L.OFF)
-	setToggle(f.swDry, L.SW_DRY, e.dryRun and L.ON or L.OFF)
-	setToggle(f.swConfirm, L.SW_CONFIRM, e.db.confirmMode == "self" and L.SW_CONFIRM_SELF or L.SW_CONFIRM_PRESS)
-	setToggle(f.swWatch, L.SW_WATCH, e.watchOn and L.ON or L.OFF)
+	setToggle(f.swBuy, "Buy: %s", e.buyMode and L.ON or L.OFF)
+	setToggle(f.swDry, "%s", e.dryRun and "Dry run" or "LIVE GOLD")
+	setToggle(f.swConfirm, "Confirm: %s", e.db.confirmMode == "self" and "Auto" or "Press")
+	setToggle(f.swWatch, "Watch 1s: %s", e.watchOn and L.ON or L.OFF)
+	local function active(button, enabled)
+		if enabled then button.tint:SetColorTexture(.09, .30, .12, 1)
+		else button.tint:SetColorTexture(.16, .16, .19, 1) end
+	end
+	active(f.swBuy, e.buyMode)
+	active(f.swWatch, e.watchOn)
+	active(f.swConfirm, e.db.confirmMode == "self")
+	if e.dryRun then f.swDry.tint:SetColorTexture(.10, .24, .33, 1)
+	else f.swDry.tint:SetColorTexture(.56, .07, .06, 1) end
 	local g = ns.Group(e.db.searchGroup) or ns.GROUPS[1]
 	setToggle(f.swSearch, L.SW_SEARCH, g.name .. " (" .. #e:SearchIDs() .. ")")
 	setToggle(f.swProspects, L.SW_PROSPECTS, e:ProspectCount(now))
