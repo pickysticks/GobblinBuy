@@ -382,12 +382,10 @@ function Panel:Build(e, saved)
 	end
 
 	-- status line
-	f.status = text(f)
-	f.status:SetPoint("TOPLEFT", 8, addY - 34)
 	f.last = text(f)
-	f.last:SetPoint("TOPRIGHT", -8, addY - 34)
-	f.last:SetWidth(280)
-	f.last:SetJustifyH("RIGHT")
+	f.last:SetPoint("TOPLEFT", 8, addY - 34)
+	f.last:SetWidth(WIDTH - 16)
+	f.last:SetJustifyH("LEFT")
 	f.last:SetWordWrap(false)
 
 	-- temporary switches
@@ -430,18 +428,40 @@ function Panel:Build(e, saved)
 	f.searchMenu = menu
 	-- the prospects window (REQ-65): how many prospects have a drop under way; a click opens or closes it
 	f.swProspects = toggle(f, function() ns.Prospects:Toggle() end)
-	f.swProspects:SetPoint("TOPLEFT", 260, addY - 100)
+	f.swProspects:SetPoint("TOPLEFT", 260, addY - 84)
 	-- the background search (REQ-59, 0.1.27.5): remembered over a reload since 0.1.27.7, every 1 s when on
 	f.swWatch = toggle(f, function() engine:SetWatch(not engine.watchOn) end)
-	f.swWatch:SetPoint("TOPLEFT", 8, addY - 100)
+	f.swWatch:SetPoint("TOPLEFT", 370, addY - 68)
 	-- the rotation keys, as bound in the game's Key Bindings menu (refreshed on UPDATE_BINDINGS)
 	f.keys = text(f)
-	f.keys:SetPoint("TOPLEFT", 8, addY - 118)
+	f.keys:SetPoint("TOPLEFT", 8, addY - 102)
 	f.keys:SetWidth(WIDTH - 16)
 	f.keys:SetJustifyH("LEFT")
 	f.keys:SetWordWrap(false)
 	self:KeysChanged()
-	f:SetHeight(-(addY - 136))
+	local closedHeight = -(addY - 140)
+	f.diagnostics = CreateFrame("Frame", nil, f)
+	f.diagnostics:SetPoint("TOPLEFT", 8, addY - 136)
+	f.diagnostics:SetSize(WIDTH - 16, 50)
+	f.diagnostics:Hide()
+	f.status = text(f.diagnostics)
+	f.status:SetPoint("TOPLEFT")
+	f.rawEvent = text(f.diagnostics)
+	f.rawEvent:SetPoint("TOPLEFT", f.status, "BOTTOMLEFT", 0, -5)
+	f.rawEvent:SetWidth(WIDTH - 16)
+	f.rawEvent:SetJustifyH("LEFT")
+	f.rawEvent:SetWordWrap(true)
+	f.diagnosticsToggle = toggle(f, function()
+		local expanded = not f.diagnostics:IsShown()
+		f.diagnostics:SetShown(expanded)
+		f.diagnosticsToggle.text:SetText(expanded and "v Diagnostics" or "> Diagnostics")
+		f:SetHeight(closedHeight + (expanded and 50 or 0))
+		dirty = true
+	end)
+	f.diagnosticsToggle:SetPoint("TOPLEFT", 8, addY - 119)
+	f.diagnosticsToggle:SetWidth(100)
+	f.diagnosticsToggle.text:SetText("> Diagnostics")
+	f:SetHeight(closedHeight)
 
 	-- refresh on change, and four times a second for the search count and the waits
 	local since = 0
@@ -679,7 +699,7 @@ function Panel:Refresh()
 
 	-- status and switches
 	f.status:SetText(L.SEARCHES:format(e.budget:Count(now), ns.LIMITS.SEARCHES_PER_MINUTE))
-	-- why the selected item's last read gives no order, in plain words; else the last log line
+	-- Keep order status visible while diagnostics are collapsed.
 	local why, a, b = e:NoOrder(now)
 	local text = why and L.WHY[why]
 	if why == "none-under-cap" then
@@ -689,7 +709,11 @@ function Panel:Refresh()
 	elseif why == "all-ghosts" then
 		text = text:format(a)
 	end
-	f.last:SetText(text and ("|cffffaa00" .. text .. "|r") or e.lastResult or "")
+	f.last:SetText(text and ("|cffffaa00" .. text .. "|r") or (STATE[e.phase] or ""))
+	if f.diagnostics:IsShown() then
+		local event = e.lastResult
+		f.rawEvent:SetText(event ~= "" and event or "No event yet")
+	end
 	setToggle(f.swBuy, L.SW_BUY, e.buyMode and L.ON or L.OFF)
 	setToggle(f.swDry, L.SW_DRY, e.dryRun and L.ON or L.OFF)
 	setToggle(f.swConfirm, L.SW_CONFIRM, e.db.confirmMode == "self" and L.SW_CONFIRM_SELF or L.SW_CONFIRM_PRESS)
