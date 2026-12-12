@@ -294,14 +294,17 @@ function Engine:SetChecked(id, on)
 	end
 end
 
--- A saved discount is stored in tenths of a percentage point. Zero disables it.
+-- Saved discounts use tenths for compatibility with the previous build.
+function Engine:DiscountPercent(it)
+	return math.max(5, math.min(99, math.floor((it.discount or 50) / 10)))
+end
 function Engine:StepDiscount(id, delta)
 	local it = self:Item(id)
 	if not it then return end
-	local old = it.discount or 0
-	local discount = math.max(0, math.min(999, old + delta))
+	local old = self:DiscountPercent(it)
+	local discount = math.max(5, math.min(99, old + delta))
 	if discount == old then return end
-	it.discount = discount
+	it.discount = discount * 10
 	self.bait[id] = nil
 	if self.selected == id then
 		self.plan = nil
@@ -312,11 +315,10 @@ end
 
 function Engine:EffectiveCap(it, now, steady)
 	if not it or not it.cap then return nil end
-	local discount = it.discount or 0
-	if discount <= 0 then return it.cap end
+	local discount = self:DiscountPercent(it)
 	steady = steady or self.drops:Steady(it.id, now)
 	if not steady then return nil end
-	local ceiling = math.min(it.cap, math.floor(steady * (1000 - discount) / 1000))
+	local ceiling = math.min(it.cap, math.floor(steady * (100 - discount) / 100))
 	if ceiling > 0 then return ceiling end
 end
 
@@ -800,7 +802,7 @@ function Engine:Press()
 		-- the allowance: Rule A from the read, never over the gold now (user, 2026-12-08)
 		local allow = math.min(plan.allow or plan.total, self.env.gold())
 		self.ask = {
-			itemID = id, quantity = plan.quantity, planned = plan.total, allow = allow, cap = cap, discount = it.discount,
+			itemID = id, quantity = plan.quantity, planned = plan.total, allow = allow, cap = cap, discount = self:DiscountPercent(it),
 			readAt = plan.readAt, step = plan.step, confirmed = false, at = now, retry = plan.retry or 0,
 			seen = plan.seen, -- for the try record only, as are the next three:
 			readMs = now - plan.readAt,                              -- the age of the read asked from
@@ -867,8 +869,8 @@ function Engine:ConfirmGuard(total)
 	local it = self:Item(a.itemID)
 	local cap = self:EffectiveCap(it, self.env.now())
 	if not it or not it.checked then return false, "unchecked" end
-	if (it.discount or 0) ~= (a.discount or 0) or not cap or cap ~= a.cap then return false, "cap-changed" end
-	if (a.discount or 0) > 0 and (not a.quoteUnit or a.quoteUnit > cap) then return false, "over-cap-unit" end
+	if self:DiscountPercent(it) ~= a.discount or not cap or cap ~= a.cap then return false, "cap-changed" end
+	if not a.quoteUnit or a.quoteUnit > cap then return false, "over-cap-unit" end
 	if self.dryRun then return false, "dry-run" end
 	return true
 end

@@ -662,7 +662,7 @@ function Panel:Refresh()
 			local pending = remaining and (math.ceil(remaining / 1000) .. "s") or "-"
 			row.suggest:SetText(steady and Money.Format(steady) or ("|cff999999" .. pending .. "|r"))
 			local effective = e:EffectiveCap(it, now, steady)
-			row.discount:SetText(string.format("%.1f%%", (it.discount or 0) / 10))
+			row.discount:SetText(string.format("%d%%", e:DiscountPercent(it)))
 			row.effectiveCap:SetText(effective and Money.Format(effective) or "-")
 			if not row.min:HasFocus() then row.min:SetText(tostring(it.min or 1)) end
 		else
