@@ -8,7 +8,7 @@ local L, Money = ns.L, ns.Money
 local Panel = {}
 ns.Panel = Panel
 
-local WIDTH = 470
+local WIDTH = 690
 local MAX_ROWS = 8 -- rows shown; the list holds ns.LIMITS.LIST_MAX and scrolls (REQ-66)
 local PREVIEW_ROWS = 6
 local FONT = "GameFontHighlightSmall"
@@ -178,7 +178,7 @@ function Panel:Build(e, saved)
 	local capLabel = text(capFrame)
 	capLabel:SetPoint("TOPLEFT", 4, -2)
 	capLabel:SetTextColor(0.65, 0.65, 0.65)
-	capLabel:SetText(L.CAP_LABEL)
+	capLabel:SetText("Manual cap")
 	f.capBig = text(capFrame, "GameFontNormalLarge", 17)
 	f.capBig:SetPoint("BOTTOMLEFT", 4, 3)
 	capFrame:EnableMouseWheel(true)
@@ -200,7 +200,7 @@ function Panel:Build(e, saved)
 	pv:SetPoint("TOPLEFT", 206, -30)
 	pv:SetSize(WIDTH - 214, 118)
 	color(pv:CreateTexture(nil, "BACKGROUND"), 0.02, 0.02, 0.02, 1):SetAllPoints()
-	local cols = { { L.COL_EACH, 4, 96, "LEFT" }, { L.COL_QTY, 100, 36 }, { L.COL_UNITS, 140, 50 }, { L.COL_COST, 192, 60 } }
+	local cols = { { L.COL_EACH, 4, 135, "LEFT" }, { L.COL_QTY, 146, 65 }, { L.COL_UNITS, 225, 92 }, { L.COL_COST, 328, 132 } }
 	f.preview = {}
 	for r = 0, PREVIEW_ROWS do
 		local row = {}
@@ -220,7 +220,7 @@ function Panel:Build(e, saved)
 
 	-- the checklist
 	local listTop = -156
-	local heads = { { "", 8 }, { L.LIST_ITEM, 26 }, { L.LIST_LOW, 160 }, { L.LIST_CAP, 236 }, { L.LIST_STEADY, 314 }, { L.LIST_MIN, 392 } }
+	local heads = { { "", 8 }, { L.LIST_ITEM, 26 }, { L.LIST_LOW, 160 }, { L.LIST_CAP, 236 }, { L.LIST_STEADY, 314 }, { "Discount", 396 }, { "Effective cap", 492 }, { L.LIST_MIN, 608 } }
 	for _, h in ipairs(heads) do
 		local fs = text(f)
 		fs:SetPoint("TOPLEFT", h[2], listTop)
@@ -312,11 +312,29 @@ function Panel:Build(e, saved)
 		row.suggest:SetPoint("LEFT", 310, 0)
 		row.suggest:SetWidth(74)
 		row.suggest:SetJustifyH("LEFT")
+		row.discount = text(row)
+		row.discount:SetPoint("LEFT", 416, 0)
+		row.discount:SetWidth(38)
+		for _, step in ipairs({ { -1, 390, "<" }, { 1, 458, ">" } }) do
+			local delta, x, label = step[1], step[2], step[3]
+			local button = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+			button:SetSize(20, 18)
+			button:SetPoint("LEFT", x, 0)
+			button:SetText(label)
+			button:SetScript("OnClick", function()
+				engine:Input()
+				engine:StepDiscount(row.id, delta)
+			end)
+		end
+		row.effectiveCap = text(row)
+		row.effectiveCap:SetPoint("LEFT", 488, 0)
+		row.effectiveCap:SetWidth(106)
+		row.effectiveCap:SetJustifyH("LEFT")
 		row.min = editBox(row, 34, function(t) engine:SetMin(row.id, tonumber(t)) end)
-		row.min:SetPoint("LEFT", 388, 0)
+		row.min:SetPoint("LEFT", 604, 0)
 		row.remove = CreateFrame("Button", nil, row)
 		row.remove:SetSize(16, 16)
-		row.remove:SetPoint("LEFT", 428, 0)
+		row.remove:SetPoint("LEFT", 645, 0)
 		local x = text(row.remove)
 		x:SetAllPoints()
 		x:SetText("|cffcc3333x|r")
@@ -566,7 +584,7 @@ function Panel:Refresh()
 
 	-- preview
 	local read = sel and e.reads[sel.id]
-	local pv = read and ns.Order.Preview(read.rows, sel.cap, e:Ghosts(sel.id)) or {}
+	local pv = read and ns.Order.Preview(read.rows, e:EffectiveCap(sel, now), e:Ghosts(sel.id)) or {}
 	for i, row in ipairs(f.preview) do
 		local p = pv[i]
 		if p then
@@ -643,6 +661,9 @@ function Panel:Refresh()
 			local steady, remaining = e.drops:Steady(it.id, now)
 			local pending = remaining and (math.ceil(remaining / 1000) .. "s") or "-"
 			row.suggest:SetText(steady and Money.Format(steady) or ("|cff999999" .. pending .. "|r"))
+			local effective = e:EffectiveCap(it, now, steady)
+			row.discount:SetText(string.format("%.1f%%", (it.discount or 0) / 10))
+			row.effectiveCap:SetText(effective and Money.Format(effective) or "-")
 			if not row.min:HasFocus() then row.min:SetText(tostring(it.min or 1)) end
 		else
 			row.id = nil
