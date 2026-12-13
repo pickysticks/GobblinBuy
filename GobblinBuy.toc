@@ -13,7 +13,10 @@ Budget.lua
 Groups.lua
 Drops.lua
 Log.lua
+History.lua
+Ledger.lua
 Engine.lua
+Celebration.lua
 Panel.lua
 Prospects.lua
 Game.lua
