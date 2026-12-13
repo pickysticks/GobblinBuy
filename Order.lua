@@ -47,24 +47,45 @@ end
 
 function Order.Plan(rows, p)
 	if not p.cap or not p.steady then return nil, "discount-unavailable" end
-	local low, count, owned = nil, 0, 0
-	for _, r in ipairs(rows) do
-		if r.quantity > 0 then
-			if not low or r.unitPrice < low then low, count, owned = r.unitPrice, 0, 0 end
-			if r.unitPrice == low then
-				count, owned = count + r.quantity, owned + (r.owned or 0)
+	local tiers, byPrice = {}, {}
+	local count, owned = 0, 0
+	for _, row in ipairs(rows) do
+		if row.quantity > 0 and row.unitPrice > 0 and row.unitPrice <= p.cap then
+			local tier = byPrice[row.unitPrice]
+			if not tier then
+				tier = {price=row.unitPrice, count=0, owned=0}
+				byPrice[row.unitPrice] = tier
+				tiers[#tiers+1] = tier
 			end
+			local mine = math.min(row.quantity, row.owned or 0)
+			tier.count, tier.owned = tier.count + row.quantity, tier.owned + mine
+			count, owned = count + row.quantity, owned + mine
 		end
 	end
-	if not low or low <= 0 or low > p.cap then return nil, "none-under-cap" end
-	if p.ghosts and p.ghosts[low] == count then return nil, "all-ghosts", count end
+	if count == 0 then return nil, "none-under-cap" end
 	local available = count - math.max(owned, p.leave or 1)
 	if available <= 0 then return nil, "reserved" end
-	local qty = math.min(available, math.floor(p.funds / low))
-	if qty < 1 then return nil, "no-gold" end
-	local profit = Order.Margin(p.steady, qty, qty * low, p.relist)
+	if p.requested and available < p.requested then return nil, "insufficient-tier" end
+	table.sort(tiers, function(a,b) return a.price < b.price end)
+	local target = p.requested or available
+	local qty, total, low = 0, 0, nil
+	for _, tier in ipairs(tiers) do
+		if qty == target then break end
+		if p.ghosts and p.ghosts[tier.price] == tier.count then
+			return nil, "all-ghosts", tier.count
+		end
+		local wanted = math.min(target - qty, tier.count - tier.owned)
+		local take = math.min(wanted, math.floor((p.funds - total) / tier.price))
+		if take > 0 then
+			low = low or tier.price
+			qty, total = qty + take, total + take * tier.price
+		end
+		if take < wanted then break end
+	end
+	if qty == 0 or (p.requested and qty < p.requested) then return nil, "no-gold" end
+	local profit = Order.Margin(p.steady, qty, total, p.relist)
 	if not profit or profit < p.floor then return nil, "profit" end
-	return { quantity=qty, total=qty*low, seen=count, lowest=low, profit=profit }
+	return {quantity=qty, total=total, seen=count, lowest=low, profit=profit}
 end
 
 -- Quantity at each price, summed (rows at or under the cap only, when a cap is given).

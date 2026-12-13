@@ -948,6 +948,16 @@ function Panel:Refresh()
 		h.label:SetText(h.title .. (e.db.sortKey==key and (e.db.reverse and " v" or " ^") or ""))
 	end
 	local shown = e:Shown()
+	if e.revealItem then
+		for index, item in ipairs(shown) do
+			if item.id == e.revealItem then
+				if index <= listOffset then listOffset = index - 1 end
+				if index > listOffset + visibleRows then listOffset = index - visibleRows end
+				break
+			end
+		end
+		e.revealItem = nil
+	end
 	listOffset = math.max(0, math.min(listOffset, #shown - visibleRows))
 	f.listRange:SetText(#shown > visibleRows and L.LIST_RANGE:format(listOffset + 1, listOffset + visibleRows, #shown) or "")
 	for i, row in ipairs(f.rows) do
@@ -994,6 +1004,10 @@ function Panel:Refresh()
 			local mine=e.ownedLow[it.id]
 			local owned=mine and low and low.price and now-mine.at<15000 and mine.price>=low.price
 			local marker=owned and (mine.price==low.price and "|cff33ff88Mine |r" or "|cffffcc33Undercut |r") or ""
+			local opportunity = e.opportunities[it.id]
+			if opportunity and opportunity.added and now - opportunity.at <= 5000 then
+				marker = "|cff44ff88+" .. opportunity.added .. " |r" .. marker
+			end
 			row.name:SetText((warn and "|cffff6633MAX |r" or "")..marker..itemName(it.id))
 			row.low:SetText(Money.Format(lastPrice))
 			row.current:SetText(Money.Format(low and low.price))
@@ -1046,7 +1060,15 @@ function Panel:Refresh()
 	end
 
 	-- status and switches
-	f.status:SetText(L.SEARCHES:format(e.budget:Count(now), ns.LIMITS.SEARCHES_PER_MINUTE))
+	local status = L.SEARCHES:format(e.budget:Count(now), ns.LIMITS.SEARCHES_PER_MINUTE)
+	if f.diagnostics:IsShown() then
+		local elapsed = math.max(0, e.env.now() - now)
+		self.refreshCount = (self.refreshCount or 0) + 1
+		self.refreshTotal = (self.refreshTotal or 0) + elapsed
+		self.refreshPeak = math.max(self.refreshPeak or 0, elapsed)
+		status = status .. string.format("   Panel avg %.2f ms   Peak %.2f ms", self.refreshTotal / self.refreshCount, self.refreshPeak)
+	end
+	f.status:SetText(status)
 	-- Keep order status visible while diagnostics are collapsed.
 	local why, a = e:NoOrder(now)
 	local text = why and L.WHY[why]

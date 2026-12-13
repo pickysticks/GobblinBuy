@@ -42,7 +42,7 @@ local e=ns.engine
 e.drops.Steady=function() return 600 end
 e.drops.CanAlert=function() return false end
 frame:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED",14047)
-assert(not e:TierPlan(14047,1000) and e.ownedLow[14047].price==500)
+assert(e:TierPlan(14047,1000).quantity==8 and e.ownedLow[14047].price==500)
 local cmd=SlashCmdList.GOBBLINBUY
 cmd("bait 10")
 assert(e.postPreview.price==540 and #posted==0)

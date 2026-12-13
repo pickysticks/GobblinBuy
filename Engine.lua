@@ -157,6 +157,8 @@ function ns.NewEngine(env, db)
 		budget = ns.NewBudget(LIM),
 	}, Engine)
 	self.trends, self.ownedLow = {}, {}
+	self.depthHistory, self.opportunities = {}, {}
+	self.opportunitySeq, self.lastRotationSeq = 0, 0
 	self.ledger = ns.NewLedger(db,env.owner and env.owner() or market or "test")
 	self.log = ns.NewLog(db.log, LIM.LOG_LINES, now, stamp)
 	self.session = stamp:gsub(" ", "T")
@@ -235,6 +237,14 @@ end
 -- the item it started from. In a run of presses of the key each item is visited once, then round
 -- again. A run ends at the user's next press of the buy button, a name click, or a new bait.
 -- "previous" stays plain list order. Still nothing is sent to the game.
+function Engine:MarkOpportunity(id, now, added)
+	self.opportunitySeq = self.opportunitySeq + 1
+	local prior = self.opportunities[id]
+	if prior and prior.at == now then added = added or prior.added end
+	self.opportunities[id] = {at=now, sequence=self.opportunitySeq, added=added}
+	self.keyRun = nil
+end
+
 function Engine:Rotate(dir)
 	dir = (dir or 1) < 0 and -1 or 1
 	local now = self.env.now()
@@ -247,15 +257,26 @@ function Engine:Rotate(dir)
 		local run = self.keyRun
 		if not run or run.press ~= self.lastPressAt or run.baits ~= self.baitSeq or run.last ~= self.selected then
 			run = { press = self.lastPressAt, baits = self.baitSeq, visited = {}, from = at }
-			if self.selected then run.visited[self.selected] = true end
+			if self.selected and self.lastRotationSeq == self.opportunitySeq then
+				run.visited[self.selected] = true
+			end
+			self.lastRotationSeq = self.opportunitySeq
 			self.keyRun = run
 		end
 		local function pick()
-			local best, bestAt, bestPos
+			local best, bestAt, bestPos, bestRank
 			for i, it in ipairs(items) do
-				local b = self.bait[it.id]
-				if b and it.checked and self:EffectiveCap(it, now) and not run.visited[it.id] and (not bestAt or b.at > bestAt) then
-					best, bestAt, bestPos = it, b.at, i
+				local bait = self.bait[it.id]
+				local cap = bait and it.checked and self:EffectiveCap(it, now)
+				if cap and bait.price <= cap and not run.visited[it.id] then
+					local alert = self.opportunities[it.id]
+					local rank = 0
+					if alert and alert.at >= bait.since and now - alert.at <= LIM.DROP_STALE then
+						rank = alert.sequence
+					end
+					if not best or rank > bestRank or (rank == bestRank and bait.at > bestAt) then
+						best, bestAt, bestPos, bestRank = it, bait.at, i, rank
+					end
 				end
 			end
 			if best then return best, bestPos, now - bestAt end
@@ -281,7 +302,8 @@ function Engine:Rotate(dir)
 		end
 		run.visited[it.id] = true
 		run.last = it.id
-		self:SwitchTo(it.id)
+		self.revealItem = it.id
+		if self.selected ~= it.id then self:SwitchTo(it.id) end
 		self:Note(now, "rotate", string.format("item=%d pos=%d/%d dir=next", it.id, i, n)
 			.. (age and string.format(" why=bait age=%d", age) or " why=list"))
 		return it.id
@@ -679,14 +701,14 @@ function Engine:Busy()
 end
 
 -- The plan for the selected item at the current step, from its last read.
-function Engine:TierPlan(id, now)
+function Engine:TierPlan(id, now, requested)
 	local it, read = self:Item(id), self.reads[id]
 	if not it or not read then return nil, "no-read" end
 	if now < read.at or now - read.at >= W.DROP_REUSE_READ or read.invalid then return nil, "stale" end
 	local steady = self.drops:Steady(id, now)
 	local cap = self:EffectiveCap(it, now, steady)
 	local plan, why, n = Order.Plan(read.rows, {
-		cap=cap, steady=steady, funds=self.env.gold(), leave=self:Limit(it,"leave"),
+		requested=requested, cap=cap, steady=steady, funds=self.env.gold(), leave=self:Limit(it,"leave"),
 		floor=self:Limit(it,"profit"), relist=self.db.relist, ghosts=self:Ghosts(id)
 	})
 	if not plan then return nil, why, n end
@@ -723,6 +745,13 @@ function Engine:Press()
 	end
 	local sinceLast = now - self.lastPressAt
 	self.lastPressAt = now
+	-- A press can use the pending detail search for planning. Asking still takes another press.
+	if self.phase == "reading" and self.previewRead and self.readingID == self.selected
+		and self.env.ahOpen() and now - self.phaseAt < W.DROP_REUSE_READ then
+		self.previewRead = nil
+		self:Note(now, "preview-used", "item=" .. self.selected, now - self.phaseAt)
+		return "read"
+	end
 	if self:Busy() then
 		return self:Quiet(now, "result=dropped-waiting phase=" .. self.phase, "result=dropped-waiting phase=" .. self.phase)
 	end
@@ -760,7 +789,7 @@ function Engine:Press()
 		-- the exact tier total, never over the gold now (user, 2026-12-08)
 		local allow = math.min(plan.allow or plan.total, self.env.gold())
 		self.ask = {
-			itemID = id, quantity = plan.quantity, planned = plan.total, allow = allow, cap = cap, discount = self:DiscountPercent(it),
+			itemID = id, quantity = plan.quantity, planned = plan.total, lowest = plan.lowest, allow = allow, cap = cap, discount = self:DiscountPercent(it),
 			readAt = plan.readAt, step = plan.step, confirmed = false, at = now, retry = plan.retry or 0,
 			seen = plan.seen, -- for the try record only, as are the next three:
 			readMs = now - plan.readAt,                              -- the age of the read asked from
@@ -827,9 +856,16 @@ function Engine:ConfirmGuard(total)
 	local it = self:Item(a.itemID)
 	local cap = self:EffectiveCap(it, self.env.now())
 	if not it or not it.checked then return false, "unchecked" end
-	local current = self:TierPlan(a.itemID, self.env.now())
-	if not current or current.rows ~= a.rows or current.quantity ~= a.quantity
-		or total ~= current.total or a.quoteUnit ~= current.lowest then return false, "changed-tier" end
+	local now = self.env.now()
+	local originalAt = a.readAt or a.at
+	if not originalAt or now < originalAt or now - originalAt >= W.DROP_REUSE_READ then
+		return false, "stale-original"
+	end
+	if total ~= a.planned or not a.quoteUnit then return false, "quote-changed" end
+	local current, reason = self:TierPlan(a.itemID, now, a.quantity)
+	if not current then return false, reason end
+	if current.total ~= total then return false, "quote-changed" end
+	if current.lowest ~= (a.lowest or a.quoteUnit) then return false, "lowest-changed" end
 	if self:DiscountPercent(it) ~= a.discount or not cap or cap ~= a.cap then return false, "cap-changed" end
 	if not a.quoteUnit or a.quoteUnit > cap then return false, "over-cap-unit" end
 	if self.dryRun then return false, "dry-run" end
@@ -980,6 +1016,22 @@ function Engine:OnItemRows(id, rows)
 		snapshot.detail = { at = self.env.epoch(), rows = tiers }
 		self.pricePreview[id] = snapshot
 	end
+	local previous = self.depthHistory[id]
+	local low = sorted[1] and sorted[1].unitPrice
+	local depth = 0
+	for _, row in ipairs(sorted) do
+		if row.unitPrice ~= low then break end
+		depth = depth + row.quantity - (row.owned or 0)
+	end
+	self.depthHistory[id] = {price=low, quantity=depth, at=now}
+	local item = self:Item(id)
+	if previous and low and low == previous.price and now - previous.at <= LIM.DROP_STALE
+		and depth > previous.quantity and item and item.checked and low <= (self:EffectiveCap(item, now) or 0)
+		and not self.ask then
+		local added = depth - previous.quantity
+		self:MarkOpportunity(id, now, added)
+		self:Note(now, "restock", string.format("item=%d price=%d added=%d", id, low, added))
+	end
 	if displayOnly then
 		self.readingID, self.previewRead = nil, nil
 		self:SetPhase("ready", now)
@@ -1024,7 +1076,7 @@ function Engine:OnItemRows(id, rows)
 		self.step = 1
 		local plan, why = self:MakePlan(now, true)
 		self:SetPhase("ready", now)
-		local lowest = rows[1] and Order.sortedRows(rows)[1]
+		local lowest = cheapest
 		local head = string.format("item=%d rows=%d lowest=%s", id, #rows, lowest and lowest.unitPrice or "-")
 		if plan then
 			self:Note(now, "read-result", head .. string.format(" order=%d planned=%d seen=%d", plan.quantity, plan.total, plan.seen)
@@ -1052,8 +1104,14 @@ function Engine:OnItemRows(id, rows)
 					if r.unitPrice <= cap then under = under + r.quantity end
 				end
 			end
-			self:Note(now, "rows-during", string.format("item=%d phase=%s rows=%d lowest=%s under-cap=%d", id, self.phase, #rows,
-				cheapest and cheapest.unitPrice or "-", under), now - a.at)
+			local depth, owned = 0, 0
+			for _, row in ipairs(sorted) do
+				if row.unitPrice ~= cheapest.unitPrice then break end
+				depth = depth + row.quantity
+				owned = owned + (row.owned or 0)
+			end
+			self:Note(now, "rows-during", string.format("item=%d phase=%s rows=%d lowest=%s under-cap=%d depth=%d owned=%d requested=%d",
+				id, self.phase, #rows, cheapest and cheapest.unitPrice or "-", under, depth, owned, a.quantity), now - a.at)
 			self:Levels(now, id, rows)
 		end
 		self:Changed()
@@ -1435,6 +1493,9 @@ function Engine:DropAlerts(now, alerts)
 	for _, kind in ipairs({ "bait", "cap-low" }) do
 		local list = alerts[kind]
 		if list and #list > 0 then
+			if kind == "bait" then
+				for _, entry in ipairs(list) do self:MarkOpportunity(entry.itemID, now) end
+			end
 			self.soundAt = now
 			if self.env.dropAlert then self.env.dropAlert(kind, list) end
 		end
@@ -1761,6 +1822,8 @@ function Engine:ReadSelectedPreview(now)
 end
 
 function Engine:IdleRefresh(now)
+	if self.listSentAt and now - self.listSentAt < W.LIST_NO_ANSWER then return end
+	if self.buyMode and self.plan and self.plan.fresh and now - self.plan.readAt < W.DROP_REUSE_READ then return end
 	local preview = self.postPreview
 	if preview and not preview.hold and not self.dryRun and now - preview.at <= 15000 then return end
 	if not self.watchOn then return end -- the background search is switched off (REQ-59): only the refresh key searches the list
@@ -1818,6 +1881,7 @@ function Engine:OnBlocked(kind, func)
 end
 
 function Engine:OnAuctionHouseClosed()
+	self.depthHistory, self.opportunities, self.revealItem = {}, {}, nil
 	self.tierPreviewID, self.previewRead = nil, nil
 	self.trends, self.postPreview = {}, nil
 	if self.buyMode then

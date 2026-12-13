@@ -22,8 +22,8 @@ e.drops.Steady=function() return steady end
 local function request()
 	now=now+3000
 	assert(e:Press()=="read")
-	e:OnItemRows(1,{{unitPrice=490,quantity=5},{unitPrice=500,quantity=10,owned=1}})
-	assert(e.ownedLow[1].price==500 and e.lowest[1].price==490)
+	e:OnItemRows(1,{{unitPrice=490,quantity=5},{unitPrice=700,quantity=10,owned=1}})
+	assert(e.ownedLow[1].price==700 and e.lowest[1].price==490)
 	assert(e:Press()=="ask")
 end
 request()
