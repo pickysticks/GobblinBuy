@@ -41,6 +41,7 @@ ns.LIMITS = {
 	ALERT_EVERY = 60000,        -- ms: at most one alert a minute
 	-- drop detection and alerts (0.1.27.7, REQ-63/64; user 2026-12-11)
 	STEADY_WINDOW = 300000,     -- ms: the steady price is the median lowest price of the last 5 minutes ("Median over the last 5 yes")
+	PREVIEW_ROWS = 6,          -- listing tiers kept per item for the price pane
 	STEADY_WARMUP = 30000,      -- ms: no steady price (so no drop) until an item has 30 s of prices in that window
 	AH_CUT_PCT = 5,             -- the auction house's cut on a resale
 	DROP_PROFIT_PCT = 5,        -- a drop resells 1c under the steady price for at least this much profit after the cut

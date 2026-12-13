@@ -25,17 +25,12 @@
 --     click or wheel-notch handler. Nothing else in this file calls env.start.
 --   * env.confirm is called only from Confirm(), only when every guard in ConfirmGuard() holds,
 --     once per ask, and never with dry run on. The quote must come within the ask's allowance:
---     Rule A (user, 2026-12-08), never over the gold at the ask.
+--     exact low-tier total and unit price, within available gold.
 --   * One press, one request; a press while the game has not answered is dropped, never queued.
 --   * Changing the selected item (name click, rotation keys) sends nothing to the game, except the
 --     cancel of a quote that waits for its own press. See SwitchTo().
 --   * Ghost listings (legacy gap #11): rows a read still shows unchanged after a price said every unit
 --     under the cap was gone are left out of plans and allowances for GHOST_HOLD. See WatchGhosts().
---
--- Log only (user, 2026-12-08, "fix it"): presses that send nothing are folded (Quiet), a typed or
--- wheeled cap change is logged (SetCap), rows the game sends for an item while its ask or purchase is
--- awaited are logged (OnItemRows), and so is the game's auction house error (OnAuctionError). None of
--- them changes what a press sends.
 --
 -- Log only (user, 2026-12-08, "do 1 2 3 4"): the settings at every load and every time the auction
 -- house opens (Settings), the user's own note (Mark), one record for each ask in db.tries (Try), and
@@ -52,7 +47,12 @@ local BUSY = { reading = true, asking = true, buying = true, settling = true }
 
 function ns.NewEngine(env, db)
 	db.items = db.items or {}
-	db.orderPct = db.orderPct or 100
+	db.defaultDiscount = db.defaultDiscount or 50
+	db.leave = db.leave or 1
+	db.profit = db.profit or 1
+	db.relist = db.relist or 0
+	db.max = db.max or 0
+	db.baitDiscount = db.baitDiscount or 5
 	db.idleInterval = db.idleInterval or LIM.IDLE_INTERVAL_MIN
 	if not db.idleOneSec then -- once: the watch's default went from 1.5 s to 1 s (user, 2026-12-08)
 		db.idleOneSec = true
@@ -73,8 +73,7 @@ function ns.NewEngine(env, db)
 	-- the step-down, its steps and the reject switch are removed, and their saved values cleared. After a refused
 	-- price or a failed purchase the next press searches.
 	db.steps, db.stepDown, db.rejectMode = nil, nil, nil
-	-- direct buy was removed in 0.1.27.6 (user 2026-12-11: "get rid of direct buy all together"); the quick ask
-	-- (REQ-61) replaces it, and a saved switch is cleared
+	-- Clear the obsolete direct-buy option.
 	db.direct = nil
 	-- drop detection (0.1.27.7, REQ-63/64): the search menu's choice, and the prospects with their ignore list
 	if not ns.Group(db.searchGroup or "") then db.searchGroup = "list" end
@@ -99,6 +98,17 @@ function ns.NewEngine(env, db)
 	db.tries = db.tries or {}
 	local now = env.now()
 	local stamp = env.stamp()
+	local market = env.market and env.market()
+	local prices = { steady = {}, preview = {} }
+	if market and env.epoch then
+		db.auctionPrices = type(db.auctionPrices) == "table" and db.auctionPrices or {}
+		local saved = db.auctionPrices[market]
+		if type(saved) == "table" then
+			if type(saved.steady) == "table" then prices.steady = saved.steady end
+			if type(saved.preview) == "table" then prices.preview = saved.preview end
+		end
+		db.auctionPrices[market] = prices
+	end
 	local self = setmetatable({
 		env = env, db = db,
 		buyMode = false,      -- session only: off at every load
@@ -128,13 +138,14 @@ function ns.NewEngine(env, db)
 		lastResult = "",
 		alertAt = nil,        -- when the search-count alert last went off
 		bait = {},            -- [itemID] = { price, at } while its lowest price is at or under its cap
-		quick = {},           -- [itemID] = { readAt, rows, bought }: after a purchase from that read ended (REQ-61)
+
 		lastBait = {},        -- [itemID] = { price, at }: its last bait price, kept after the bait went (panel only)
 		lastDrop = {},        -- [itemID] = { price, profit, at }: the price of its last drop alert (REQ-66, panel only)
 		alertSeq = 0,         -- counts drop alerts: the panel scrolls to the top on a new one
 		pile = {},            -- [itemID] = the last price seen above its cap: the next price up (panel only)
 		seen = {},            -- [itemID] = true once a price was seen since the auction house opened
-		drops = ns.NewDrops(), -- the steady prices (REQ-63)
+		drops = ns.NewDrops(env.epoch and prices.steady, env.epoch, now),
+		pricePreview = prices.preview, -- display only, separate from reads and plans
 		dropState = {},       -- [itemID] = { at, kind }: an item's drop under way and when it last alerted
 		soundAt = nil,        -- when the last drop alert sounded (a new-units click for the same moment is left out)
 		ghosts = {},          -- [itemID] = { [unitPrice] = { quantity, untilAt } }: rows left out of plans
@@ -145,6 +156,8 @@ function ns.NewEngine(env, db)
 		lastEnd = nil,        -- { at, itemID, quantity, ok }: the last purchase that ended (for OnAuctionError)
 		budget = ns.NewBudget(LIM),
 	}, Engine)
+	self.trends, self.ownedLow = {}, {}
+	self.ledger = ns.NewLedger(db,env.owner and env.owner() or market or "test")
 	self.log = ns.NewLog(db.log, LIM.LOG_LINES, now, stamp)
 	self.session = stamp:gsub(" ", "T")
 	if db.items[1] then
@@ -164,7 +177,7 @@ end
 
 function Engine:AddItem(id)
 	if self:Item(id) then return false end
-	self.db.items[#self.db.items + 1] = { id = id, checked = true, min = 1 }
+	self.db.items[#self.db.items + 1] = { id = id, checked = true }
 	if not self.selected then self.selected = id end
 	self:Changed()
 	return true
@@ -182,6 +195,7 @@ end
 
 -- A click on an item's name.
 function Engine:Select(id)
+	self.postPreview = nil
 	if self.selected ~= id and self:Item(id) then
 		self:SwitchTo(id)
 		self:Aside(self.env.now(), "select", "item=" .. id) -- log only (user, 2026-12-08)
@@ -196,6 +210,7 @@ end
 --   * a confirmed purchase ends for the old item and steps nothing down on the new one.
 -- Nothing is sent to the game here except that cancel.
 function Engine:SwitchTo(id)
+	self.postPreview = nil
 	local now = self.env.now()
 	if self.phase == "quoted" then
 		self.env.cancel()
@@ -205,6 +220,7 @@ function Engine:SwitchTo(id)
 		self:SetPhase("ready", now)
 	end
 	self.selected = id
+	self.tierPreviewID = id
 	self.plan = nil
 	self.step = 1
 	self:Changed()
@@ -296,20 +312,78 @@ end
 
 -- Saved discounts use tenths for compatibility with the previous build.
 function Engine:DiscountPercent(it)
-	return math.max(5, math.min(99, math.floor((it.discount or 50) / 10)))
+	return math.max(5, math.min(99, math.floor(((it and it.discount) or self.db.defaultDiscount) / 10)))
 end
-function Engine:StepDiscount(id, delta)
+
+function Engine:Limit(it, key)
+	return (it and it[key]) or self.db[key]
+end
+
+function Engine:SetLimit(id, key, value)
+	local it = id and self:Item(id)
+	if id and not it then return end
+	if value then
+		if value < (key == "leave" and 1 or 0) or value > 999999999 or value ~= math.floor(value) then return end
+	elseif not it then return end
+	local target = it or self.db
+	target[key] = value
+	if key ~= "max" then
+		for _, item in ipairs(self.db.items) do
+			if item == it or (not it and item[key] == nil) then self:ItemLimitChanged(item.id, false) end
+		end
+	end
+	self:Changed()
+end
+
+function Engine:Repost(id, qty, cost, bait)
 	local it = self:Item(id)
-	if not it then return end
+	if not it then return nil, "Select an item" end
+	local steady = self.drops:Steady(id, self.env.now())
+	if not steady or steady <= 1 then return nil, "Steady unavailable" end
+	if bait then
+		return {id=id, quantity=1, price=math.max(1, math.floor(steady*(100-self.db.baitDiscount)/100)), bait=true}
+	end
+	if not qty or qty < 1 or qty > 999999 or qty ~= math.floor(qty) or not cost or cost <= 0 or cost>999999999999 then return nil, "Need quantity and total cost" end
+	local net = Order.Margin(steady, qty, cost, self.db.relist)
+	return {id=id, quantity=qty, price=steady-1, net=net, hold=net < self:Limit(it,"profit")}
+end
+
+-- Clear a plan when its effective settings change. An in-flight quote still
+-- goes through ConfirmGuard, which can reject it with the new limits.
+function Engine:ItemLimitChanged(id, discountChanged)
+	if discountChanged then self.bait[id] = nil end
+	if self.selected ~= id then return end
+	self.postPreview=nil
+	self.plan = nil
+	if self.phase == "quoted" and self.ask then
+		self:FreeAll("limits changed")
+	end
+end
+
+function Engine:StepDiscount(id, delta)
+	local it = id and self:Item(id)
+	if id and not it then return end
 	local old = self:DiscountPercent(it)
 	local discount = math.max(5, math.min(99, old + delta))
 	if discount == old then return end
-	it.discount = discount * 10
-	self.bait[id] = nil
-	if self.selected == id then
-		self.plan = nil
-		if self.phase == "quoted" then self:FreeAll("discount changed") end
+	if it then
+		it.discount = discount * 10
+		self:ItemLimitChanged(id, true)
+	else
+		self.db.defaultDiscount = discount * 10
+		for _, item in ipairs(self.db.items) do
+			if item.discount == nil then self:ItemLimitChanged(item.id, true) end
+		end
 	end
+	self:Changed()
+end
+
+function Engine:ResetDiscount(id)
+	local it = self:Item(id)
+	if not it or it.discount == nil then return end
+	local old = self:DiscountPercent(it)
+	it.discount = nil
+	if old ~= self:DiscountPercent(it) then self:ItemLimitChanged(id, true) end
 	self:Changed()
 end
 
@@ -331,37 +405,6 @@ function Engine:WheelLocked(now, box, shift)
 	return true
 end
 
--- The wheel over the cap box: 5 percent of the cap a notch. Ignored for CAP_WHEEL_LOCK after a press,
--- and with buy mode on unless Shift is held.
-function Engine:SetMin(id, n)
-	local it = self:Item(id)
-	if it and n and n >= 1 and n == math.floor(n) then
-		if it.min ~= n then
-			self:Aside(self.env.now(), "min", string.format("item=%d min=%d was=%s", id, n, tostring(it.min or "-")))
-		end
-		it.min = n
-		self:Changed()
-	end
-end
-
-function Engine:SetOrderPct(p)
-	if p and p >= 5 and p <= 100 then
-		p = math.floor(p)
-		if p ~= self.db.orderPct then
-			self:Aside(self.env.now(), "order", string.format("pct=%d was=%s", p, tostring(self.db.orderPct)))
-		end
-		self.db.orderPct = p
-		self:Changed()
-	end
-end
-
-function Engine:WheelOrderPct(delta, shift)
-	if self:WheelLocked(self.env.now(), "order", shift) then return false end
-	self:SetOrderPct(math.min(100, math.max(5, self.db.orderPct + (delta > 0 and 5 or -5))))
-end
-
--- Switches ---------------------------------------------------------------------------------------
-
 function Engine:SetBuyMode(on)
 	on = on and true or false
 	if self.buyMode == on then return end
@@ -373,6 +416,7 @@ function Engine:SetBuyMode(on)
 end
 
 function Engine:SetDryRun(on)
+	self.postPreview=nil
 	self.dryRun = on and true or false
 	self:Note(self.env.now(), "dry-run", tostring(self.dryRun))
 	self:Changed()
@@ -510,16 +554,16 @@ function Engine:Aside(now, kind, text, ms)
 end
 
 -- The settings a run was made with: the addon's version, ORDER %, the step-down steps, the modes, the
--- gold, and each item as id:cap:min:on|off ("-" for no cap). Written at every load and every time the
+-- gold, and each item as id:discount:leave:on|off ("-" for no cap). Written at every load and every time the
 -- auction house opens. No names.
 function Engine:Settings(now)
 	local db, parts = self.db, {}
 	for i, it in ipairs(db.items) do
-		parts[i] = string.format("%d:%s:%s:%s", it.id, self:DiscountPercent(it) .. "%", tostring(it.min or 1),
+		parts[i] = string.format("%d:%s:%s:%s", it.id, self:DiscountPercent(it) .. "%", tostring(self:Limit(it,"leave")),
 			it.checked and "on" or "off")
 	end
-	return self:Aside(now, "settings", string.format("ver=%s order=%s confirm=%s idle=%s search=%s watch=%s pace=%s keylist=%s gold=%s items=%s",
-		tostring(self.env.version and self.env.version() or "?"), tostring(db.orderPct),
+	return self:Aside(now, "settings", string.format("ver=%s relist=%s confirm=%s idle=%s search=%s watch=%s pace=%s keylist=%s gold=%s items=%s",
+		tostring(self.env.version and self.env.version() or "?"), tostring(db.relist),
 		tostring(db.confirmMode), tostring(db.idleInterval), tostring(db.searchGroup), self.watchOn and "on" or "off",
 		db.pace and "on" or "off", db.keyList and "on" or "off",
 		tostring(self.env.gold()),
@@ -635,91 +679,39 @@ function Engine:Busy()
 end
 
 -- The plan for the selected item at the current step, from its last read.
-function Engine:MakePlan(now, fresh)
-	local id = self.selected
-	local it = id and self:Item(id)
-	local cap = self:EffectiveCap(it, now)
-	local read = id and self.reads[id]
+function Engine:TierPlan(id, now)
+	local it, read = self:Item(id), self.reads[id]
 	if not it or not read then return nil, "no-read" end
-	local rows, ghosts = self:Unghosted(id, read.rows, now, cap)
-	local p, why = Order.Plan(rows, {
-		cap = cap, orderPct = self.db.orderPct, min = it.min, funds = self.env.gold(),
+	if now < read.at or now - read.at >= W.DROP_REUSE_READ or read.invalid then return nil, "stale" end
+	local steady = self.drops:Steady(id, now)
+	local cap = self:EffectiveCap(it, now, steady)
+	local plan, why, n = Order.Plan(read.rows, {
+		cap=cap, steady=steady, funds=self.env.gold(), leave=self:Limit(it,"leave"),
+		floor=self:Limit(it,"profit"), relist=self.db.relist, ghosts=self:Ghosts(id)
 	})
-	if not p then
-		self.plan = nil
-		if why == "none-under-cap" and ghosts > 0 then why = "all-ghosts" end
-		return nil, why
-	end
-	p.itemID, p.readAt, p.step, p.fresh, p.cap = id, read.at, self.step, fresh, cap
-	p.rows, p.ghosts = rows, ghosts
-	p.allow = Order.Allowance(rows, cap, p.quantity)
-	self.plan = p
-	return p
+	if not plan then return nil, why, n end
+	plan.itemID, plan.readAt, plan.step, plan.cap = id, read.at, self.step, cap
+	plan.rows, plan.ghosts, plan.allow = read.rows, 0, plan.total
+	return plan
 end
 
--- The cheapest unit price in rows after the cheapest `skip` units (gone or bought), or nil.
-local function lowestAfter(rows, skip)
-	for _, r in ipairs(Order.sortedRows(rows)) do
-		if skip < r.quantity then return r.unitPrice end
-		skip = skip - r.quantity
-	end
+function Engine:MakePlan(now, fresh)
+	local plan, why = self:TierPlan(self.selected, now)
+	if plan then plan.fresh = fresh end
+	self.plan = plan
+	return plan, why
 end
 
--- The quick ask (REQ-61, 0.1.27.6; user 2026-12-11: "i just want the accurate buy orders out asap"). After a
--- purchase from a full read of the item went through, and while the item is still bait with no
--- cheaper price seen since that read, the next press asks at once from that same read, with no search: the
--- order % of the units it saw under the cap, less the units bought from it since. Only after a purchase
--- that went through: after a refused price or a failed purchase the next press searches (no retries). A bait price from a list search alone (the refresh
--- key, the background search) never starts one: that press searches first. The strict check in OnPrice keeps
--- every unit at or under the cap; a refused price clears the bait (see Refused).
-function Engine:QuickPlan(now, id, it)
-	local cap = self:EffectiveCap(it, now)
-	local b, q = self.bait[id], self.quick[id]
-	if not b or not q or q.readAt < b.at then return nil end -- no bait, no purchase from a read yet, or a cheaper price since
-	local rows = q.rows
-	local p = Order.Plan(rows, {
-		cap = cap, orderPct = self.db.orderPct, min = it.min, funds = self.env.gold(),
-		skip = q.bought,
-	})
-	if not p then return nil end
-	p.itemID, p.readAt, p.step, p.fresh, p.cap = id, q.readAt, 1, true, cap
-	-- the strict check's floor: the cheapest unit of the read still there after those bought
-	p.rows, p.ghosts, p.quick, p.lowest = rows, 0, true, lowestAfter(rows, q.bought)
-	p.allow = Order.Allowance(rows, cap, p.quantity)
-	self.plan = p
-	return p
-end
-
--- Why the selected item's last read gives no order, for the panel (user, 2026-12-08: "show why
--- nothing is calculated"). Reads only; it changes nothing. Returns nil when an order can be made or
--- there is nothing to say yet, else a reason and its numbers:
---   "unchecked" | "no-cap" | "none-under-cap", lowest | "under-min", units, min | "all-ghosts", units
---   | "no-gold"
 function Engine:NoOrder(now)
-	local id = self.selected
-	local it = id and self:Item(id)
-	local cap = self:EffectiveCap(it, now)
-	if not it then return nil end
+	local it = self:Item(self.selected)
+	if not it then return end
 	if not it.checked then return "unchecked" end
-	if not cap then return "discount-unavailable" end
-	local read = self.reads[id]
-	if not read then return nil end
-	local rows, ghosts = self:Unghosted(id, read.rows, now, cap)
-	local p, why = Order.Plan(rows, { cap = cap, orderPct = self.db.orderPct, min = it.min, funds = self.env.gold() })
-	if p then return nil end
+	local _, why, n = self:TierPlan(it.id, now)
 	if why == "none-under-cap" then
-		if ghosts > 0 then return "all-ghosts", ghosts end
-		local cheapest = Order.sortedRows(read.rows)[1]
-		return why, cheapest and cheapest.unitPrice
+		local low = Order.sortedRows(self.reads[it.id].rows)[1]
+		return why, low and low.unitPrice
 	end
-	if why == "under-min" then
-		local units = 0
-		for _, r in ipairs(rows) do
-			if r.unitPrice <= cap then units = units + r.quantity end
-		end
-		return why, units, it.min or 1
-	end
-	return why
+	return why, n
 end
 
 -- Press: the only way a purchase starts. Call it only from the user's click or wheel handler.
@@ -756,20 +748,16 @@ function Engine:Press()
 		return self:Note(now, "press", "result=no-item")
 	end
 	local plan = self.plan
-	if not (plan and plan.itemID == id and (plan.fresh or plan.dropped)) and it.checked and cap then
-		plan = self:QuickPlan(now, id, it) or plan -- a follow-up on the same bait: no search (REQ-61)
-	end
-	if plan and plan.itemID == id and plan.dropped then
-		-- after a dropped ask: same ask from the same read only if that read is young enough
-		plan.fresh = (now - plan.readAt) < W.DROP_REUSE_READ
-		plan.dropped = nil
+	if plan and plan.itemID == id then
+		local current = self:TierPlan(id, now)
+		if not current or current.rows ~= plan.rows or current.quantity ~= plan.quantity or current.total ~= plan.total then plan = nil end
 	end
 	if plan and plan.itemID == id and plan.fresh and it.checked and cap and plan.cap == cap then
 		if now < self.askNotBefore then
 			return self:Quiet(now, "result=too-soon-ask", "result=too-soon-ask wait=" .. math.floor(self.askNotBefore - now))
 		end
 		plan.fresh = false
-		-- the allowance: Rule A from the read, never over the gold now (user, 2026-12-08)
+		-- the exact tier total, never over the gold now (user, 2026-12-08)
 		local allow = math.min(plan.allow or plan.total, self.env.gold())
 		self.ask = {
 			itemID = id, quantity = plan.quantity, planned = plan.total, allow = allow, cap = cap, discount = self:DiscountPercent(it),
@@ -780,11 +768,11 @@ function Engine:Press()
 			ownMs = self.lastEnd and self.lastEnd.ok and self.lastEnd.itemID == id and (now - self.lastEnd.at) or nil,
 			                                                         -- since the addon's last purchase of it
 			rows = plan.rows, -- what the plan was made from: the read without its ghosts
-			quick = plan.quick, lowest = plan.lowest, -- a quick ask (REQ-61) and its read's lowest price under the cap
+
 		}
 		self:SetPhase("asking", now)
 		self:Note(now, "ask", string.format("item=%d qty=%d planned=%d allow=%d step=%d", id, plan.quantity, plan.total,
-			allow, plan.step) .. (plan.quick and string.format(" quick read-ms=%d", now - plan.readAt) or ""))
+			allow, plan.step))
 		self.env.start(id, plan.quantity)
 		return "ask"
 	end
@@ -796,7 +784,7 @@ function Engine:Press()
 		return self:Quiet(now, "result=not-ready", "result=not-ready")
 	end
 	self:Spend(now, "press")
-	self.readingID = id
+	self.readingID, self.previewRead, self.tierPreviewID = id, nil, nil
 	self:SetPhase("reading", now)
 	self:Note(now, "read", "item=" .. id .. " since-press=" .. (sinceLast == math.huge and -1 or math.floor(sinceLast)))
 	self.env.searchItem(id)
@@ -839,6 +827,9 @@ function Engine:ConfirmGuard(total)
 	local it = self:Item(a.itemID)
 	local cap = self:EffectiveCap(it, self.env.now())
 	if not it or not it.checked then return false, "unchecked" end
+	local current = self:TierPlan(a.itemID, self.env.now())
+	if not current or current.rows ~= a.rows or current.quantity ~= a.quantity
+		or total ~= current.total or a.quoteUnit ~= current.lowest then return false, "changed-tier" end
 	if self:DiscountPercent(it) ~= a.discount or not cap or cap ~= a.cap then return false, "cap-changed" end
 	if not a.quoteUnit or a.quoteUnit > cap then return false, "over-cap-unit" end
 	if self.dryRun then return false, "dry-run" end
@@ -860,6 +851,7 @@ function Engine:Confirm(now)
 		return "no-confirm:" .. why
 	end
 	a.confirmed = true
+	self.pendingDebit=nil
 	a.goldBefore = self.env.gold()
 	a.confirmAt = now
 	self:SetPhase("buying", now)
@@ -966,12 +958,40 @@ end
 -- rows for one item, from the item search (a press read) or any later update of it.
 function Engine:OnItemRows(id, rows)
 	local now = self.env.now()
-	self.reads[id] = { rows = rows, at = now }
+	local displayOnly = self.phase == "reading" and self.readingID == id and self.previewRead
+	if not displayOnly then self.reads[id] = { rows = rows, at = now } end
 	if self.phase == "reading" and id == self.readingID then
 		self:CheckGhosts(now, id, rows) -- only reads the addon asked for
 	end
 	local sorted = Order.sortedRows(rows)
+	if self.env.epoch then
+		local snapshot = self.pricePreview[id] or {}
+		local tiers = {}
+		for _, row in ipairs(sorted) do
+			local last = tiers[#tiers]
+			if last and last.unitPrice == row.unitPrice then
+				last.quantity = last.quantity + row.quantity
+			elseif #tiers < LIM.PREVIEW_ROWS then
+				tiers[#tiers + 1] = { unitPrice = row.unitPrice, quantity = row.quantity }
+			else
+				break
+			end
+		end
+		snapshot.detail = { at = self.env.epoch(), rows = tiers }
+		self.pricePreview[id] = snapshot
+	end
+	if displayOnly then
+		self.readingID, self.previewRead = nil, nil
+		self:SetPhase("ready", now)
+		return
+	end
 	local cheapest = sorted[1]
+	local ownPrice
+	for _,r in ipairs(sorted) do
+		if (r.owned or 0)>0 then ownPrice=r.unitPrice; break end
+	end
+	self.ownedLow[id] = ownPrice and {at=now,price=ownPrice}
+	self.lowest[id] = {price=cheapest and cheapest.unitPrice, at=now}
 	self:SeeLowest(now, id, cheapest and cheapest.unitPrice)
 	if cheapest then
 		local listed = 0
@@ -998,7 +1018,7 @@ function Engine:OnItemRows(id, rows)
 		self:SetPhase("ready", now)
 		self:Note(now, "read-result", string.format("item=%d rows=%d order=none why=item-changed", id, #rows), ms)
 		self:NewUnits(id, rows) -- the item's last own read, for when the user comes back to it; no click
-	elseif self.phase == "reading" and id == self.selected then
+	elseif self.phase == "reading" and id == self.selected and id == self.readingID then
 		local ms = now - self.phaseAt
 		self.readingID = nil
 		self.step = 1
@@ -1132,9 +1152,13 @@ end
 -- An item alerts at most every DROP_REALERT, and again every DROP_REALERT while its drop lasts. Buying, caps
 -- and the "next" key do not use drops: they still use the cap (bait, SeeLowest). Returns the alert, or nil.
 function Engine:SeeDrop(now, id, price, listed)
-	if not price then return nil end
+	if type(price) ~= "number" or not (price > 0 and price < math.huge) then return nil end
+	local canAlert, compareBefore = self.drops:CanAlert(id, now)
+	local steady = compareBefore and self.drops:Steady(id, now)
 	self.drops:Add(id, now, price)
-	local steady = self.drops:Steady(id, now)
+	if self:Item(id) then self:ObserveTrend(id, now, self.drops:Steady(id, now)) end
+	if not canAlert then return nil end
+	steady = steady or self.drops:Steady(id, now)
 	local st = self.dropState[id]
 	if not steady or not ns.Drops.IsDrop(price, steady) then
 		if st then
@@ -1150,7 +1174,7 @@ function Engine:SeeDrop(now, id, price, listed)
 		if now - st.at < LIM.DROP_REALERT then return nil end
 	end
 	local it = self:Item(id)
-	local cap = self:EffectiveCap(it, now, steady)
+	local cap = self:EffectiveCap(it, now, not compareBefore and steady or nil)
 	local p = self.db.prospects[id]
 	local kind
 	if it and it.checked then
@@ -1166,7 +1190,9 @@ function Engine:SeeDrop(now, id, price, listed)
 	end
 	-- seenAt: the last answer that showed the drop; rows flash while it is recent (Dropping)
 	self.dropState[id] = { at = now, seenAt = now, kind = kind, price = price, steady = steady, profit = profit }
-	self.lastDrop[id] = { price = price, profit = profit, at = now }
+	if kind=="bait" or kind=="cap-low" then
+		self.lastDrop[id] = { price = price, profit = profit, at = now }
+	end
 	self.alertSeq = self.alertSeq + 1
 	self:Note(now, "drop", string.format("item=%d price=%d steady=%d profit=%d listed=%s cap=%s kind=%s", id, price,
 		steady, profit, tostring(listed or "-"), tostring(it and cap or "-"), kind))
@@ -1193,10 +1219,111 @@ function Engine:Dropping(id, now)
 	return nil
 end
 
--- The list in the order the panel shows it (REQ-66, user 2026-12-11: "recent baits need to go to the top"):
--- the items with a bait or a drop under way first, newest alert first, then the rest in the user's order.
+-- One closing Steady per minute. Require sustained moves in the last five
+-- complete buckets and a recent observation. No signal crosses a scan gap.
+function Engine:ObserveTrend(id, now, price)
+	if not price then return end
+	local bucket = math.floor(now / 60000)
+	local t = self.trends[id] or {}
+	if not t.at or now - t.at > 60000 then t = {} end
+	t.at, t[bucket] = now, price
+	for k in pairs(t) do
+		if type(k) == "number" and k < bucket-5 then t[k] = nil end
+	end
+	self.trends[id] = t
+end
+
+function Engine:Trend(id, now)
+	local t = self.trends[id]
+	local b = math.floor(now/60000)
+	if not t or now-t.at > 60000 or not t[b-5] then return nil end
+	local up, down = 0, 0
+	for k=b-4,b-1 do
+		if not t[k] then return nil end
+		if t[k]>t[k-1] then up=up+1 elseif t[k]<t[k-1] then down=down+1 end
+	end
+	if up>=3 and t[b-1]>t[b-2] and t[b-1]>t[b-5] then return "Rising" end
+	if down>=3 and t[b-1]<t[b-2] and t[b-1]<t[b-5] then return "Falling" end
+	return "Steady"
+end
+
+function Engine:SortBy(key)
+	local db = self.db
+	db.reverse = db.sortKey == key and not db.reverse
+	db.sortKey = key
+	self:Changed()
+end
+
+function Engine:Column(it,key,now)
+	local id = it.id
+	if key=="item" then return (C_Item and C_Item.GetItemNameByID(id) or tostring(id)):lower() end
+	if key=="low" then return self.lowest[id] and self.lowest[id].price end
+	if key=="alert" then return self:LastAlert(id,now) end
+	if key=="steady" then return self.drops:Steady(id,now) end
+	if key=="trend" then return self:Trend(id,now) end
+	if key=="discount" then return self:DiscountPercent(it) end
+	if key=="cap" then return self:EffectiveCap(it,now) end
+	if key=="day" or key=="week" or key=="sold" or key=="at" then
+		local h = ns.history[id]
+		return h and h[key] or nil
+	end
+	if key=="exposure" then return self.ledger:Exposure(id) end
+	return self:Limit(it,key)
+end
+
 function Engine:Shown()
-	return self.db.items
+	local db, now = self.db, self.env.now()
+	local rows, values = {}, {}
+	for _,it in ipairs(db.items) do
+		local low = self:Column(it,"low",now)
+		if not db.volumeView or (low and low>=1000) then
+			rows[#rows+1]=it
+			if db.sortKey then values[it]=self:Column(it,db.sortKey,now) end
+		end
+	end
+	if db.sortKey then
+		table.sort(rows,function(a,b)
+			local x,y=values[a],values[b]
+			if x==y then return a.id<b.id end
+			if x==nil or y==nil then return y==nil end
+			if db.reverse then return x>y end
+			return x<y
+		end)
+	end
+	return rows
+end
+
+function Engine:PreparePost(qty,cost,bait)
+	local p, why = self:Repost(self.selected,qty,cost,bait)
+	self.postPreview = p
+	if p then p.cost, p.at = cost, self.env.now() end
+	self:Changed()
+	return p,why
+end
+
+-- Called only from the manual Post button. Never retry a listing.
+function Engine:Post()
+	local p = self.postPreview
+	self.postPreview = nil
+	self:Changed()
+	if not p or p.id ~= self.selected or self.env.now()<p.at or self.env.now()-p.at>15000 then return "Preview expired" end
+	if p.lot then
+		local lot=self.ledger.book.lots[p.lot]
+		if not lot or lot.bags<p.quantity then return "Check bag quantity" end
+	end
+	local live = self:Repost(p.id,p.quantity,p.cost,p.bait)
+	if not live or live.hold or p.hold or live.price~=p.price then return "Hold or price changed. Preview again." end
+	if self.dryRun then return "Post blocked: Dry Run is on." end
+	if not self.env.ahOpen() then return "Post blocked: open the Auction House." end
+	if self.phase ~= "ready" then
+		self.postPreview = p
+		return "Post blocked: another Auction House action is pending. Try Post again."
+	end
+	if not self.env.throttleReady() then
+		self.postPreview = p
+		return "Post blocked: the Auction House is throttled. Try Post again shortly."
+	end
+	return self.env.post(live.id,live.quantity,live.price)
 end
 
 -- Cycle through checked items in saved watchlist order.
@@ -1222,17 +1349,11 @@ function Engine:RotateChecked()
 	return nil
 end
 
--- The list column's price (REQ-66): the price of the item's last drop alert, with its profit after the cut,
--- and whether the drop is under way. Else its last cap bait (profit against the pile). nil before either.
+-- Only a dispatched alert changes this price. Live drops and cap sightings
+-- can change between alerts and have their own display state.
 function Engine:LastAlert(id, now)
-	local d = self:Dropping(id, now)
-	if d then return d.price, d.profit, true end
-	local ld, lb = self.lastDrop[id], self.lastBait[id]
-	if lb and (not ld or lb.at > ld.at) then
-		return lb.price, Order.ProfitPct(lb.price, self.pile[id]), self.bait[id] ~= nil
-	end
-	if ld then return ld.price, ld.profit, false end
-	return nil
+	local last = self.lastDrop[id]
+	if last then return last.price,last.profit,self:Dropping(id,now)~=nil end
 end
 
 -- Prospects (REQ-65) ------------------------------------------------------------------------------
@@ -1322,11 +1443,26 @@ end
 
 function Engine:OnSummary(results)
 	local now = self.env.now()
+	local wall = self.env.epoch and self.env.epoch()
 	local own = self.listSentAt ~= nil and now - self.listSentAt < W.LIST_NO_ANSWER
 	if own then self.listSentAt = nil end
 	local parts = {}
 	for id, r in pairs(results) do
+		local read = self.reads[id]
+		if read and now-read.at < W.DROP_REUSE_READ then
+			local low,listed = nil,0
+			for _,row in ipairs(read.rows) do
+				low=math.min(low or row.unitPrice,row.unitPrice)
+				listed=listed+row.quantity
+			end
+			if low~=r.price or (r.quantity and r.quantity~=listed) then read.invalid=true end
+		end
 		self.lowest[id] = { price = r.price, quantity = r.quantity, at = now }
+		if wall and type(r.price) == "number" and r.price > 0 and r.price < math.huge then
+			local snapshot = self.pricePreview[id] or {}
+			snapshot.summary = { at = wall, price = r.price, quantity = r.quantity }
+			self.pricePreview[id] = snapshot
+		end
 		parts[#parts + 1] = id .. ":" .. tostring(r.price) .. (r.quantity and (":" .. r.quantity) or "")
 	end
 	table.sort(parts)
@@ -1341,6 +1477,9 @@ function Engine:OnSummary(results)
 	end
 	for _, it in ipairs(self.db.items) do
 		local r = results[it.id]
+		if own and not r then
+			self.lowest[it.id],self.ownedLow[it.id],self.reads[it.id]=nil,nil,nil
+		end
 		if r or own then self:SeeLowest(now, it.id, r and r.price) end
 	end
 	local ids = {}
@@ -1364,14 +1503,7 @@ function Engine:OnOtherUse()
 	self.otherUseUntil = self.env.now() + W.OTHER_USE_HOLD
 end
 
--- After a refused price: plan what is left from the refused price itself, with no read, if the read
--- is young and the retries from it are not used up. The next press asks it; the confirm guard still
--- checks its price against this new plan.
--- The rows it is sized from: the ask's own. When the game sent rows for the item while the price was
--- awaited, those newer rows instead, without their ghosts (user, 2026-12-08: the retry used to give up
--- then as read-old, 10 times in the day's live runs, with reads about 0.7 s old). The old addon retries
--- there too.
-
+-- Next press always requests a fresh tier.
 function Engine:Refused(now, why, ms)
 	local a = self.ask
 	self:Note(now, "refused", string.format("item=%d qty=%d why=%s", a.itemID, a.quantity, why), ms)
@@ -1379,18 +1511,10 @@ function Engine:Refused(now, why, ms)
 	self.ask = nil
 	self.askNotBefore = now + W.ASK_AFTER_REFUSED
 	-- no retries (0.1.27.6): nothing is resized or stepped down; the next press searches
-	self.quick[a.itemID] = nil
 	self.step = 1
 	self.plan = nil
-	if a.quick and why == "over-cap-unit" then
-		-- a quick ask whose price could hold a unit over the cap: its bait price and alert are cleared (REQ-61)
-		if self.bait[a.itemID] then
-			self.bait[a.itemID] = nil
-			self:Note(now, "bait-gone", "item=" .. a.itemID .. " why=quick-" .. why)
-		end
-	else
-		self:WatchGhosts(now, a)
-	end
+	if a.quoteTotal then self.env.cancel() end
+	self:WatchGhosts(now, a)
 	self:SetPhase("ready", now)
 	self:Changed()
 end
@@ -1405,15 +1529,9 @@ function Engine:OnPrice(unitPrice, totalPrice)
 	local ms = now - a.at
 	a.quoteTotal = totalPrice
 	a.quoteUnit, a.priceMs = unitPrice, ms
-	-- the strict check for a quick ask (REQ-61): no unit in it can cost more than the cap. Every unit costs at
-	-- least the read's cheapest unit left after those bought from it (a.lowest), so the dearest costs at most
-	-- total - (n - 1) x lowest. Units listed cheaper after the read would lower that floor: not covered.
-	local dearest = a.quick and totalPrice and (totalPrice - (a.quantity - 1) * a.lowest) or nil
 	self:Note(now, "price", string.format("item=%d qty=%d unit=%s total=%s planned=%d allow=%d", a.itemID, a.quantity,
-		tostring(unitPrice), tostring(totalPrice), a.planned, a.allow)
-		.. (dearest and string.format(" dearest=%d cap=%d", dearest, a.cap) or ""), ms)
+		tostring(unitPrice), tostring(totalPrice), a.planned, a.allow), ms)
 	local ok, why = self:ConfirmGuard(totalPrice)
-	if ok and dearest and dearest > a.cap then ok, why = false, "over-cap-unit" end
 	if ok then
 		if self.db.confirmMode == "press" then
 			self:SetPhase("quoted", now)
@@ -1461,19 +1579,7 @@ function Engine:PurchaseEnded(now, ok, how)
 	self.ask = nil
 	self.lastEnd = { at = now, itemID = a.itemID, quantity = a.quantity, ok = ok }
 	self.notBefore = now + W.AFTER_PURCHASE_END
-	-- the quick ask (REQ-61): what the next press on this item may ask from the same read, while its bait lasts
-	-- the quick ask (REQ-61): after a purchase that went through, what the next press on this item may ask
-	-- from the same read while its bait lasts. After a failed one, nothing: the next press searches.
-	local q = self.quick[a.itemID]
-	if ok and a.readAt and a.rows then
-		self.quick[a.itemID] = {
-			readAt = a.readAt,
-			rows = a.rows, -- that read without its ghosts: rows the game sends during a buy replace reads[], not these
-			bought = ((q and q.readAt == a.readAt) and q.bought or 0) + a.quantity,
-		}
-	else
-		self.quick[a.itemID] = nil
-	end
+	self.reads[a.itemID] = nil
 	self.step = 1
 	self.plan = nil
 	if ok then
@@ -1481,14 +1587,19 @@ function Engine:PurchaseEnded(now, ok, how)
 		self:TakeBought(a.itemID, a.quantity)
 	end
 	self:SetPhase("ready", now)
-	if ok and how == "event" and a.confirmed and not self.dryRun and self.env.purchaseCoins then
+	if ok and how == "event" and a.confirmed and not self.dryRun then
 		-- The success event has no receipt fields. Only use the confirmed total when
 		-- the observed debit agrees. Wallet updates can arrive after the event.
 		local total
 		if a.goldBefore and a.quoteTotal and a.goldBefore - self.env.gold() == a.quoteTotal then
 			total = a.quoteTotal
 		end
-		self.env.purchaseCoins(a.quantity, total, self.drops:Steady(a.itemID, now))
+		local steady = self.drops:Steady(a.itemID,now)
+		local index=self.ledger:Buy(a.itemID,a.quantity,total,steady,self.env.epoch and self.env.epoch() or now)
+		if not total and a.goldBefore and a.quoteTotal and self.env.gold()==a.goldBefore then
+			self.pendingDebit={index=index,before=a.goldBefore,cost=a.quoteTotal,at=now}
+		end
+		if self.env.purchaseCoins then self.env.purchaseCoins(a.quantity,total,steady) end
 	end
 end
 
@@ -1517,7 +1628,7 @@ function Engine:OnMessageDropped()
 	if self.phase == "asking" and a then
 		self:Note(now, "drop", "of=ask item=" .. a.itemID, now - a.at)
 		self:Try(now, a, "dropped")
-		if self.plan then self.plan.dropped = true end
+		self.plan = nil
 		self.ask = nil
 		self.askNotBefore = now + W.ASK_AFTER_DROP
 		if not self.env.throttleReady() then self.holdUntilReady = true end
@@ -1554,6 +1665,17 @@ end
 -- Timeouts and the idle refresh. Runs every frame, panel shown or not.
 function Engine:Tick()
 	local now = self.env.now()
+	local debit=self.pendingDebit
+	if debit then
+		local delta=debit.before-self.env.gold()
+		if now-debit.at>2000 or delta~=0 then
+			if now-debit.at<=2000 and delta==debit.cost then
+				self.ledger:Record("cost",debit.index,delta,nil,self.env.epoch and self.env.epoch() or now)
+				self:Changed()
+			end
+			self.pendingDebit=nil
+		end
+	end
 	if self.goldCheck and now >= self.goldCheck.at then
 		self:SettleByGold(now, self.goldCheck.before)
 		self.goldCheck = nil
@@ -1597,7 +1719,7 @@ function Engine:Tick()
 	end
 	if self.quiet and now - self.quiet.at >= W.QUIET_PRESS_LINE then self:FlushQuiet() end
 	self:PruneGhosts(now)
-	self:IdleRefresh(now)
+	if not self:ReadSelectedPreview(now) then self:IdleRefresh(now) end
 end
 
 -- The watch by itself: while the auction house is open, buy mode on or off (user, 2026-12-08), and
@@ -1617,7 +1739,30 @@ function Engine:Pacing()
 	return self.buyMode and self.db.pace and true or false
 end
 
+-- One display read per selection, sharing the normal search budget and timeout.
+function Engine:ReadSelectedPreview(now)
+	local id = self.tierPreviewID
+	if not id or self.selected ~= id then return end
+	if self.phase ~= "ready" or not self.env.ahOpen() or now < self.notBefore then return end
+	if self.listSentAt and now - self.listSentAt < W.LIST_NO_ANSWER then return end
+	local snapshot = self.pricePreview[id]
+	local detail = snapshot and snapshot.detail
+	if detail and self.env.epoch and self.env.epoch() - detail.at < 5 then
+		self.tierPreviewID = nil
+		return
+	end
+	if not self.env.throttleReady() or not self.budget:Allows(now, "refresh") then return end
+	self.tierPreviewID = nil
+	self.readingID, self.previewRead = id, true
+	self:Spend(now, "refresh")
+	self:SetPhase("reading", now)
+	self.env.searchItem(id)
+	return true
+end
+
 function Engine:IdleRefresh(now)
+	local preview = self.postPreview
+	if preview and not preview.hold and not self.dryRun and now - preview.at <= 15000 then return end
 	if not self.watchOn then return end -- the background search is switched off (REQ-59): only the refresh key searches the list
 	if self.phase ~= "ready" or not self.env.ahOpen() then return end
 	if now < (self.notBefore or 0) then return end
@@ -1660,6 +1805,7 @@ end
 -- The auction house opened: counts as input for the watch's stop.
 function Engine:OnAuctionHouseShown()
 	local now = self.env.now()
+	self.drops:BeginVisit(now)
 	self.lastInputAt = now
 	self:Note(now, "ah-open")
 	self:Settings(now)
@@ -1672,12 +1818,16 @@ function Engine:OnBlocked(kind, func)
 end
 
 function Engine:OnAuctionHouseClosed()
+	self.tierPreviewID, self.previewRead = nil, nil
+	self.trends, self.postPreview = {}, nil
 	if self.buyMode then
 		self:SetBuyMode(false)
 	end
 	-- the next open starts fresh: what is listed then is "first sight", not new bait
-	self.bait, self.seen, self.quick = {}, {}, {}
-	self.drops:Reset()
+	self.bait, self.seen = {}, {}
+	self.reads, self.lowest, self.ownedLow = {}, {}, {}
+	self.plan=nil
+	self.drops:EndVisit(self.env.now())
 	self.dropState = {}
 	self.ghosts, self.ghostWatch = {}, {}
 	-- ... and a first read, with nothing to compare its units with

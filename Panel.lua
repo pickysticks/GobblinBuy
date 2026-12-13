@@ -8,11 +8,12 @@ local L, Money = ns.L, ns.Money
 local Panel = {}
 ns.Panel = Panel
 
-local WIDTH = 750
+local WIDTH = 1110
 local CAP_READOUT_WIDTH = 130
 local DEFAULT_ROWS = 8
 local visibleRows = DEFAULT_ROWS
-local PREVIEW_ROWS = 6
+local PREVIEW_ROWS = ns.LIMITS.PREVIEW_ROWS
+local PREVIEW_META_HEIGHT = 32
 local FONT = "GameFontHighlightSmall"
 
 local engine, db, f
@@ -49,7 +50,8 @@ local function editBox(parent, width, onCommit, onWheel)
 	e:SetFontObject(FONT)
 	e:SetJustifyH("RIGHT")
 	e:SetTextInsets(3, 3, 0, 0)
-	color(e:CreateTexture(nil, "BACKGROUND"), 0, 0, 0, 1):SetAllPoints()
+	e.fill = color(e:CreateTexture(nil, "BACKGROUND"), 0, 0, 0, 1)
+	e.fill:SetAllPoints()
 	local border = color(e:CreateTexture(nil, "BORDER"), 0.35, 0.35, 0.35, 1)
 	border:SetPoint("TOPLEFT", -1, 1)
 	border:SetPoint("BOTTOMRIGHT", 1, -1)
@@ -174,6 +176,49 @@ function Panel:Build(e, saved)
 		f:StopMovingOrSizing()
 		db.pos = { x = f:GetLeft(), y = f:GetTop() }
 	end)
+	local function action(x,width,label,fn)
+		local b = CreateFrame("Button",nil,bar,"UIPanelButtonTemplate")
+		b:SetPoint("LEFT",x,0)
+		b:SetSize(width,19)
+		b:SetText(label)
+		b:SetScript("OnClick",fn)
+		return b
+	end
+	f.context = action(767,108,"History",function() db.context=not db.context; dirty=true end)
+	f.volume = action(215,115,"All",function() db.volumeView=not db.volumeView; dirty=true end)
+	action(335,85,"Bait x1",function()
+		local preview, why = engine:PreparePost(1, nil, true)
+		if not preview then
+			print("GobblinBuy bait: " .. (why or "Preview unavailable"))
+			return
+		end
+		local message = ("GobblinBuy bait preview: %s x%d at %s. "):format(
+			itemName(preview.id), preview.quantity, Money.Format(preview.price))
+		if engine.dryRun then
+			message = message .. "Dry Run is on. Switch to Live Gold and click Bait x1 again to post."
+		elseif engine.phase ~= "ready" then
+			message = message .. "Wait for the current Auction House action, then click Post in the title bar."
+		else
+			message = message .. "Click Post in the title bar within 15 seconds to list it."
+		end
+		print(message)
+		Panel:Refresh()
+	end)
+	local baitPercentLabel = text(bar)
+	baitPercentLabel:SetPoint("LEFT", 423, 0)
+	baitPercentLabel:SetText("Bait %")
+	f.baitPercent = editBox(bar, 30, function(input)
+		local percent = tonumber(input)
+		if not percent or percent < 1 or percent > 99 or percent ~= math.floor(percent) then
+			print("GobblinBuy: Enter a whole bait discount from 1 to 99.")
+			return
+		end
+		db.baitDiscount = percent
+		engine.postPreview = nil
+		dirty = true
+	end)
+	f.baitPercent:SetPoint("LEFT", 465, 0)
+	f.post = action(502,261,"",function() print(engine:Post()) end)
 	local title = text(bar, "GameFontNormal")
 	title:SetPoint("LEFT", 8, 0)
 	title:SetText(L.TITLE)
@@ -183,7 +228,7 @@ function Panel:Build(e, saved)
 	local hint = text(bar)
 	hint:SetPoint("RIGHT", close, "LEFT", -2, 0)
 	hint:SetTextColor(0.6, 0.6, 0.6)
-	hint:SetText("Drag title to move, corner to resize")
+	hint:SetText("Drag title / resize corner")
 
 	-- top left: item, button, cap, order %
 	f.item = text(f, "GameFontNormalLarge")
@@ -240,24 +285,32 @@ function Panel:Build(e, saved)
 	local orderLabel = text(f)
 	orderLabel:SetPoint("TOPLEFT", capFrame, "TOPRIGHT", 10, -2)
 	orderLabel:SetTextColor(0.65, 0.65, 0.65)
-	orderLabel:SetText(L.ORDER_LABEL)
-	f.order = editBox(f, 46, function(t) engine:SetOrderPct(tonumber(t)) end,
-		function(delta) engine:WheelOrderPct(delta, IsShiftKeyDown()) end)
-	f.order:SetPoint("TOPLEFT", orderLabel, "BOTTOMLEFT", 0, -4)
+	orderLabel:SetText("Relist c")
+	f.relist = editBox(f,46,function(t) if tonumber(t) then engine:SetLimit(nil,"relist",tonumber(t)) end end)
+	f.relist:SetPoint("TOPLEFT",orderLabel,"BOTTOMLEFT",0,-4)
 
 	-- top right: preview of the selected item's listing
 	local pv = CreateFrame("Frame", nil, f)
 	pv:SetPoint("TOPLEFT", 206, -58)
 	pv:SetPoint("TOPRIGHT", f, "TOPRIGHT", -8, -58)
-	pv:SetHeight(118)
+	pv:SetHeight(118 + PREVIEW_META_HEIGHT)
 	color(pv:CreateTexture(nil, "BACKGROUND"), 0.02, 0.02, 0.02, 1):SetAllPoints()
+	f.previewSummary = text(pv)
+	f.previewDetail = text(pv)
+	for index, caption in ipairs({ f.previewSummary, f.previewDetail }) do
+		local y = -4 - (index - 1) * 15
+		caption:SetPoint("TOPLEFT", 4, y)
+		caption:SetPoint("TOPRIGHT", -4, y)
+		caption:SetJustifyH("LEFT")
+		caption:SetWordWrap(false)
+	end
 	local cols = { { L.COL_EACH, 4, 135, "LEFT" }, { L.COL_QTY, 146, 65 }, { L.COL_UNITS, 225, 92 }, { L.COL_COST, 328, 132 } }
 	f.preview = {}
 	for r = 0, PREVIEW_ROWS do
 		local row = {}
 		for c, col in ipairs(cols) do
 			local fs = text(pv)
-			fs:SetPoint("TOPLEFT", col[2], -3 - r * 16)
+			fs:SetPoint("TOPLEFT", col[2], -3 - PREVIEW_META_HEIGHT - r * 16)
 			fs:SetWidth(col[3])
 			fs:SetJustifyH(col[4] or "RIGHT")
 			if r == 0 then
@@ -270,14 +323,85 @@ function Panel:Build(e, saved)
 	end
 
 	-- the checklist
-	local listTop = -184
-	local heads = { { "", 8 }, { L.LIST_ITEM, 26 }, { L.LIST_LOW, 160 }, { L.LIST_STEADY, 236 }, { "Discount", 396 }, { "Effective cap", 492 }, { L.LIST_MIN, 608 } }
+	local listTop = -184 - PREVIEW_META_HEIGHT
+	local rowInset = 40 -- room for the default controls below the column labels
+	local discountX, minX = 524,754
+	local heads = {
+		{"Item",26,"item"}, {"Alert Price",160,"alert"}, {"Current Low",247,"low"},
+		{"Steady",344,"steady"}, {"Trend",424,"trend"}, {"Discount %",528,"discount"},
+		{"24h Price",528,"day",true},{"7d Price",624,"week",true},
+		{"Est. Sold/Day (7d)",718,"sold",true},{"Exposure",862,"exposure",true},
+		{"Max (c)",956,"max",true},{"TK us-2-113",424,"at",true},
+		{"Cap",658,"cap"}, {"Leave Behind",758,"leave"}, {"Min net (c)",890,"profit"},
+	}
+	f.heads = {}
 	for _, h in ipairs(heads) do
-		local fs = text(f)
-		fs:SetPoint("TOPLEFT", h[2], listTop)
-		fs:SetTextColor(0.6, 0.6, 0.6)
+		local b = CreateFrame("Button", nil, f)
+		b:SetPoint("TOPLEFT", h[2], listTop)
+		b:SetSize(h[3]=="sold" and 131 or 82,15)
+		local fs = text(b)
+		fs:SetPoint("LEFT")
 		fs:SetText(h[1])
+		local key = h[3]
+		f.heads[key] = {button=b,label=fs,title=h[1],context=h[4],both=h[2]<424}
+		b:SetScript("OnClick", function() engine:SortBy(key) end)
 	end
+
+	local function stepper(parent, x, change, reset, commit)
+		local control = CreateFrame("Frame", nil, parent)
+		control:SetSize(133, 20)
+		control:SetPoint("LEFT", x, 0)
+		local function button(label, left, width, click)
+			local b = CreateFrame("Button", nil, control, "UIPanelButtonTemplate")
+			b:SetSize(width, 18)
+			b:SetPoint("LEFT", left, 0)
+			b:SetText(label)
+			b:SetScript("OnClick", function()
+				engine:Input()
+				click()
+			end)
+			return b
+		end
+		button("<", 0, 17, function() change(-1) end)
+		if commit then
+			control.value = editBox(control, 46, function(input)
+				local n = tonumber(input)
+				if n then commit(n) end
+				dirty = true
+			end)
+			control.fill = control.value.fill
+		else
+			control.value = text(control)
+			control.value:SetWidth(46)
+			control.fill = color(control:CreateTexture(nil, "BACKGROUND"), 0, 0, 0)
+			control.fill:SetSize(46, 16)
+			control.fill:SetPoint("LEFT", 19, 0)
+		end
+		control.value:SetPoint("LEFT", 19, 0)
+		control.value:SetJustifyH("CENTER")
+		button(">", 67, 17, function() change(1) end)
+		if reset then control.reset = button("Reset", 86, 39, reset) end
+		return control
+	end
+	local defaults = CreateFrame("Frame", nil, f)
+	defaults:SetPoint("TOPLEFT", 4, listTop - 15)
+	defaults:SetSize(WIDTH - 8, 20)
+	f.defaultDiscount = stepper(defaults, discountX, function(delta) engine:StepDiscount(nil, delta) end)
+	local function limitControl(parent,x,key,row)
+		local function update(n)
+			engine:SetLimit(row and row.id or nil,key,n)
+		end
+		return stepper(parent,x,function(delta)
+			update(engine:Limit(row and engine:Item(row.id),key)+delta)
+		end,row and function() update(nil) end,update)
+	end
+	f.defaultMax = limitControl(defaults,950,"max")
+	f.source=text(defaults)
+	f.source:SetPoint("LEFT",420,0)
+	f.source:SetText("US PvP Horde only  /  inferred sales  /  missing = -  /  /gb history for daily counts")
+	f.defaultLeave = limitControl(defaults,minX,"leave")
+	f.defaultProfit = limitControl(defaults,886,"profit")
+
 	-- scroll: the wheel over a row (not over its cap box, which steps the cap) or the arrows
 	local function scrollList(delta)
 		listOffset = listOffset - delta
@@ -296,11 +420,11 @@ function Panel:Build(e, saved)
 	f.listUp = arrow("^", 1, WIDTH - 22)
 	f.listDown = arrow("v", -1, WIDTH - 10)
 	f.listRange = text(f)
-	f.listRange:SetPoint("TOPRIGHT", f, "TOPRIGHT", -40, listTop)
+	f.listRange:SetPoint("TOPLEFT", f, "TOPLEFT", 26, listTop - 16)
 	f.listRange:SetJustifyH("RIGHT")
 	f.rows = {}
 	for i = 1, ns.LIMITS.LIST_MAX do
-		local y = listTop - 14 - (i - 1) * 20
+		local y = listTop - rowInset - (i - 1) * 20
 		local row = CreateFrame("Button", nil, f)
 		row:SetPoint("TOPLEFT", 4, y)
 		row:SetPoint("TOPRIGHT", -4, y)
@@ -348,36 +472,48 @@ function Panel:Build(e, saved)
 		row.name:SetWordWrap(false)
 		row.low = text(row)
 		row.low:SetPoint("LEFT", 156, 0)
-		row.low:SetWidth(78)
+		row.low:SetWidth(85)
 		row.low:SetWordWrap(false)
 		row.low:SetJustifyH("LEFT")
 		row.suggest = text(row)
-		row.suggest:SetPoint("LEFT", 232, 0)
-		row.suggest:SetWidth(74)
+		row.suggest:SetPoint("LEFT", 340, 0)
+		row.suggest:SetWidth(80)
+		row.suggest:SetWordWrap(false)
 		row.suggest:SetJustifyH("LEFT")
-		row.discount = text(row)
-		row.discount:SetPoint("LEFT", 416, 0)
-		row.discount:SetWidth(38)
-		for _, step in ipairs({ { -1, 390, "<" }, { 1, 458, ">" } }) do
-			local delta, x, label = step[1], step[2], step[3]
-			local button = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
-			button:SetSize(20, 18)
-			button:SetPoint("LEFT", x, 0)
-			button:SetText(label)
-			button:SetScript("OnClick", function()
-				engine:Input()
-				engine:StepDiscount(row.id, delta)
-			end)
-		end
+		row.discount = stepper(row, discountX, function(delta)
+			if row.id then engine:StepDiscount(row.id, delta) end
+		end, function() engine:ResetDiscount(row.id) end)
 		row.effectiveCap = text(row)
-		row.effectiveCap:SetPoint("LEFT", 488, 0)
-		row.effectiveCap:SetWidth(106)
+		row.effectiveCap:SetPoint("LEFT", 654, 0)
+		row.effectiveCap:SetWidth(102)
 		row.effectiveCap:SetJustifyH("LEFT")
-		row.min = editBox(row, 34, function(t) engine:SetMin(row.id, tonumber(t)) end)
-		row.min:SetPoint("LEFT", 604, 0)
+		row.leave = limitControl(row,minX,"leave",row)
+		row.profit = limitControl(row,886,"profit",row)
+		row.max = limitControl(row,950,"max",row)
+		row.data={}
+		for _,h in ipairs(heads) do
+			if h[4] and h[3]~="max" then
+				local cell=text(row)
+				cell:SetPoint("LEFT",h[2]-4,0)
+				cell:SetJustifyH("LEFT")
+				cell:SetWidth(92)
+				cell:SetWordWrap(false)
+				row.data[h[3]]=cell
+			end
+		end
+		row.current = text(row)
+		row.current:SetPoint("LEFT",243,0)
+		row.current:SetWidth(93)
+		row.current:SetJustifyH("LEFT")
+		row.current:SetWordWrap(false)
+		row.trend = text(row)
+		row.trend:SetPoint("LEFT",420,0)
+		row.trend:SetWidth(102)
+		row.trend:SetWordWrap(false)
+
 		row.remove = CreateFrame("Button", nil, row)
 		row.remove:SetSize(16, 16)
-		row.remove:SetPoint("LEFT", 645, 0)
+		row.remove:SetPoint("LEFT", 1080, 0)
 		local x = text(row.remove)
 		x:SetAllPoints()
 		x:SetText("|cffcc3333x|r")
@@ -485,7 +621,7 @@ function Panel:Build(e, saved)
 	f.keys:SetJustifyH("LEFT")
 	f.keys:SetWordWrap(false)
 	self:KeysChanged()
-	local baseHeight = -listTop + 20 + DEFAULT_ROWS * 20 + 90
+	local baseHeight = -listTop + rowInset + DEFAULT_ROWS * 20 + 90
 	f.diagnostics = CreateFrame("Frame", nil, f)
 	f.diagnostics:SetPoint("TOPLEFT", footer, "TOPLEFT", 8, -89)
 	f.diagnostics:SetSize(WIDTH - 16, 50)
@@ -539,12 +675,12 @@ function Panel:Build(e, saved)
 		db.pos = { x = f:GetLeft(), y = f:GetTop() }
 	end)
 	local function layout(_, width, height)
-		visibleRows = math.min(#f.rows, math.max(1, math.floor((height + listTop - 20 - footer:GetHeight()) / 20)))
+		visibleRows = math.min(#f.rows, math.max(1, math.floor((height + listTop - rowInset - footer:GetHeight()) / 20)))
 		local previewScale = (width - 214) / 476
 		for r = 0, PREVIEW_ROWS do
 			for c, col in ipairs(cols) do
 				local cell = f.preview[r][c]
-				cell:SetPoint("TOPLEFT", col[2] * previewScale, -3 - r * 16)
+				cell:SetPoint("TOPLEFT", col[2] * previewScale, -3 - PREVIEW_META_HEIGHT - r * 16)
 				cell:SetWidth(col[3] * previewScale)
 			end
 		end
@@ -560,7 +696,7 @@ function Panel:Build(e, saved)
 	-- refresh on change, and four times a second for the search count and the waits
 	f.payout = ns.NewPayout(f, bar, db, function() Panel:PlayPurchaseCoins() end,
 		function() updatePurchaseCoins(COIN_DURATION) end)
-	f:SetScript("OnHide", function() f.payout:Close() end)
+	f:SetScript("OnHide", function() engine.postPreview=nil; f.payout:Close() end)
 	local since = 0
 	f:SetScript("OnUpdate", function(_, elapsed)
 		updatePurchaseCoins(elapsed)
@@ -608,6 +744,14 @@ end
 local function setToggle(b, fmt, value)
 	b.text:SetText(fmt:format(value))
 	b:SetWidth(b.text:GetStringWidth() + 14)
+end
+
+local function showOverride(control, overridden)
+	local shade = overridden and 1 or .55
+	control.value:SetTextColor(shade, shade, shade)
+	if overridden then control.fill:SetColorTexture(.23, .17, .06, 1)
+	else control.fill:SetColorTexture(.09, .09, .10, 1) end
+	control.reset:SetEnabled(overridden)
 end
 
 local STATE = {
@@ -664,6 +808,73 @@ function Panel:AddShownInAuctionHouse()
 	return self:AddID(id)
 end
 
+local function ageLabel(age)
+	if age >= 86400 then return math.floor(age / 86400) .. "d ago" end
+	if age >= 3600 then return math.floor(age / 3600) .. "h ago" end
+	if age >= 60 then return math.floor(age / 60) .. "m ago" end
+	return math.floor(age) .. "s ago"
+end
+
+local function observationAge(snapshot, wall)
+	if type(snapshot) == "table" and type(snapshot.at) == "number" and snapshot.at <= wall then
+		return wall - snapshot.at
+	end
+end
+
+local function refreshPricePreview(id, effective)
+	local cache = id and engine.pricePreview[id]
+	local wall = engine.env.epoch()
+	local summary, detail = cache and cache.summary, cache and cache.detail
+	local summaryAge, detailAge = observationAge(summary, wall), observationAge(detail, wall)
+	local staleAfter = ns.LIMITS.STEADY_WINDOW / 1000
+	local hasSummary = summaryAge and type(summary.price) == "number" and summary.price > 0 and summary.price < math.huge
+	if hasSummary then
+		local listed = type(summary.quantity) == "number" and ("  |  Total listed: " .. summary.quantity) or ""
+		f.previewSummary:SetText("Watch low: " .. Money.Format(summary.price) .. listed .. "  |  " .. ageLabel(summaryAge))
+		if summaryAge >= staleAfter then
+			f.previewSummary:SetTextColor(.5, .5, .5)
+		elseif effective and summary.price > effective then
+			f.previewSummary:SetTextColor(1, .23, .23)
+		else
+			f.previewSummary:SetTextColor(1, 1, 1)
+		end
+	else
+		f.previewSummary:SetText("")
+	end
+	local quotes = {}
+	if detailAge and type(detail.rows) == "table" then
+		local stale = detailAge >= staleAfter
+		local ghosts = not stale and engine:Ghosts(id) or nil
+		quotes = ns.Order.Preview(detail.rows, effective, ghosts)
+		f.previewDetail:SetText((#quotes > 0 and "Listing tiers" or "No listings") .. "  |  " .. ageLabel(detailAge))
+		local shade = stale and .5 or .8
+		f.previewDetail:SetTextColor(shade, shade, shade)
+	else
+		f.previewDetail:SetText(hasSummary and "" or "No price data yet")
+		f.previewDetail:SetTextColor(.6, .6, .6)
+	end
+	for i, row in ipairs(f.preview) do
+		local quote = quotes[i]
+		if quote then
+			local r, g, b, tag = 1, 1, 1, ""
+			if detailAge >= staleAfter then
+				r, g, b = .5, .5, .5
+			elseif quote.ghost then
+				r, g, b, tag = .5, .5, .5, " " .. L.GHOST
+			elseif quote.blocked then
+				r, g, b, tag = 1, .23, .23, " " .. L.BLOCKED
+			end
+			row[1]:SetText(Money.Format(quote.unitPrice) .. tag)
+			row[2]:SetText(quote.quantity)
+			row[3]:SetText(quote.ghost and "-" or quote.units)
+			row[4]:SetText(quote.ghost and "-" or Money.Format(quote.cost))
+			for _, cell in ipairs(row) do cell:SetTextColor(r, g, b) end
+		else
+			for _, cell in ipairs(row) do cell:SetText("") end
+		end
+	end
+end
+
 function Panel:Refresh()
 	dirty = false
 	local e = engine
@@ -672,6 +883,22 @@ function Panel:Refresh()
 	local sel, selIndex = nil, 0
 	if e.selected then sel, selIndex = e:Item(e.selected) end
 
+	local context = db.context == true
+	f.context:SetText(context and "Buy rules" or "History / Max")
+	f.source:SetShown(context)
+	f.defaultDiscount:SetShown(not context)
+	f.defaultLeave:SetShown(not context)
+	f.defaultProfit:SetShown(not context)
+	f.defaultMax:SetShown(context)
+	if not f.defaultMax.value:HasFocus() then f.defaultMax.value:SetText(tostring(db.max)) end
+	f.volume:SetText(db.volumeView and "Low >= 10s" or "All prices")
+	if not f.baitPercent:HasFocus() then f.baitPercent:SetText(tostring(db.baitDiscount)) end
+	local p = e.postPreview
+	f.post:SetShown(p and p.id==e.selected and now-p.at<=15000 or false)
+	if p then
+		f.post:SetText((p.hold and "Hold " or (e.dryRun and "Preview " or "Post "))..itemName(p.id).." x"..p.quantity.." @ "..Money.Format(p.price).." ("..(AUCTION_DURATION_ONE or "2h")..")")
+		f.post:SetEnabled(not p.hold and not e.dryRun and e.phase=="ready")
+	end
 	-- header and button
 	if sel then
 		f.item:SetText("|cff1eff00" .. itemName(sel.id) .. "|r  |cffaaaaaa" .. L.OF:format(selIndex, #items) .. "|r")
@@ -706,37 +933,31 @@ function Panel:Refresh()
 	f.steadyFill:SetShown(progress > 0)
 	f.capLabel:SetText(caption)
 	f.capBig:SetText(remaining and (math.ceil(remaining / 1000) .. "s") or (effective and Money.Format(effective) or "-"))
-	if not f.order:HasFocus() then f.order:SetText(tostring(e.db.orderPct)) end
+	if not f.relist:HasFocus() then f.relist:SetText(tostring(e.db.relist)) end
 
-	-- preview
-	local read = sel and e.reads[sel.id]
-	local pv = read and ns.Order.Preview(read.rows, effective, e:Ghosts(sel.id)) or {}
-	for i, row in ipairs(f.preview) do
-		local p = pv[i]
-		if p then
-			local r, g, b = 1, 1, 1
-			local tag = ""
-			if p.ghost then -- left out of plans (legacy #11): grey, not counted to here
-				r, g, b, tag = 0.5, 0.5, 0.5, " " .. L.GHOST
-			elseif p.blocked then
-				r, g, b, tag = 1, 0.23, 0.23, " " .. L.BLOCKED
-			end
-			row[1]:SetText(Money.Format(p.unitPrice) .. tag)
-			row[2]:SetText(p.quantity)
-			row[3]:SetText(p.ghost and "-" or p.units)
-			row[4]:SetText(p.ghost and "-" or Money.Format(p.cost))
-			for _, fs in ipairs(row) do fs:SetTextColor(r, g, b) end
-		else
-			for _, fs in ipairs(row) do fs:SetText("") end
-		end
+	refreshPricePreview(sel and sel.id, effective)
+
+	f.defaultDiscount.value:SetText(string.format("%d%%", e:DiscountPercent()))
+	for key, control in pairs({leave=f.defaultLeave, profit=f.defaultProfit}) do
+		if not control.value:HasFocus() then control.value:SetText(tostring(e.db[key])) end
 	end
 
 	-- Keep the watchlist and scroll position stable as market signals change.
+	for key,h in pairs(f.heads) do
+		h.button:SetShown(h.both or (h.context==true)==context)
+		h.label:SetText(h.title .. (e.db.sortKey==key and (e.db.reverse and " v" or " ^") or ""))
+	end
 	local shown = e:Shown()
 	listOffset = math.max(0, math.min(listOffset, #shown - visibleRows))
 	f.listRange:SetText(#shown > visibleRows and L.LIST_RANGE:format(listOffset + 1, listOffset + visibleRows, #shown) or "")
 	for i, row in ipairs(f.rows) do
 		local it = i <= visibleRows and shown[listOffset + i]
+		if row.id ~= (it and it.id) then
+			for _, key in ipairs({"leave","profit","max"}) do
+				if row[key].value:HasFocus() then row[key].value:ClearFocus() end
+			end
+		end
+
 		if it then
 			row.id = it.id
 			row:Show()
@@ -744,27 +965,40 @@ function Panel:Refresh()
 			row.check:SetChecked(it.checked)
 			local bait = e.bait[it.id]
 			local low = e.lowest[it.id]
-			local fromRead = e.reads[it.id] and ns.Order.sortedRows(e.reads[it.id].rows)[1]
-			-- the "alert price" column (REQ-66, user 2026-12-11): the price of the item's last alert and its % profit
-			-- after the cut, green while the bait or drop is under way, plain once it went. Before the item's
-			-- first alert of the session: the lowest price now, in grey. The steady column sits next to it.
-			local lastPrice, pct, under = e:LastAlert(it.id, now)
-			local lowText
-			if lastPrice then
-				lowText = Money.Format(lastPrice)
-				if pct then
-					lowText = lowText .. (pct >= 0 and " |cff33ff33+" or " |cffff5555") .. pct .. "%|r"
+			local lastPrice = e:LastAlert(it.id, now)
+			row.trend:SetShown(not context)
+			row.effectiveCap:SetShown(not context)
+			row.discount:SetShown(not context)
+			row.leave:SetShown(not context)
+			row.profit:SetShown(not context)
+			row.max:SetShown(context)
+			local exposure=e:Column(it,"exposure",now)
+			local max=e:Limit(it,"max")
+			local warn=max>0 and exposure and exposure>=max
+			for key,cell in pairs(row.data) do
+				cell:SetShown(context)
+				if context then
+					local n=e:Column(it,key,now)
+					local label="-"
+					if n then
+						if key=="at" then label=ageLabel(math.max(0,e.env.epoch()-n))
+						elseif key=="sold" then label=string.format("%.1f",n)
+						else label=Money.Format(n) end
+					end
+					cell:SetText(label)
 				end
-			else
-				lowText = "|cff777777" .. Money.Format((fromRead and fromRead.unitPrice) or (low and low.price)) .. "|r"
 			end
-			if bait or under then
-				row.name:SetText(bait and ("|cff33ff33" .. itemName(it.id) .. "|r") or itemName(it.id))
-				row.low:SetText("|cff33ff33" .. Money.Format(lastPrice or bait.price) .. "|r" .. (lowText:match(" |c.*$") or ""))
-			else
-				row.name:SetText(itemName(it.id))
-				row.low:SetText(lowText)
-			end
+			local trend = e:Trend(it.id,now)
+			row.trend:SetText(trend or "Not enough data")
+			row:SetAlpha(trend=="Falling" and .58 or 1)
+			local mine=e.ownedLow[it.id]
+			local owned=mine and low and low.price and now-mine.at<15000 and mine.price>=low.price
+			local marker=owned and (mine.price==low.price and "|cff33ff88Mine |r" or "|cffffcc33Undercut |r") or ""
+			row.name:SetText((warn and "|cffff6633MAX |r" or "")..marker..itemName(it.id))
+			row.low:SetText(Money.Format(lastPrice))
+			row.current:SetText(Money.Format(low and low.price))
+			local shade = low and now-low.at>=ns.LIMITS.STEADY_WINDOW and .5 or 1
+			row.current:SetTextColor(shade,shade,shade)
 			if bait then
 				row.baitBar:Show()
 				if not row.baitPulse:IsPlaying() then row.baitPulse:Play() end
@@ -784,9 +1018,15 @@ function Panel:Refresh()
 			local pending = remaining and (math.ceil(remaining / 1000) .. "s") or "-"
 			row.suggest:SetText(steady and Money.Format(steady) or ("|cff999999" .. pending .. "|r"))
 			local effective = e:EffectiveCap(it, now, steady)
-			row.discount:SetText(string.format("%d%%", e:DiscountPercent(it)))
+			row.discount.value:SetText(string.format("%d%%", e:DiscountPercent(it)))
+			showOverride(row.discount, it.discount ~= nil)
 			row.effectiveCap:SetText(effective and Money.Format(effective) or "-")
-			if not row.min:HasFocus() then row.min:SetText(tostring(it.min or 1)) end
+			for _, key in ipairs({"leave","profit","max"}) do
+				local c = row[key]
+				if not c.value:HasFocus() then c.value:SetText(tostring(e:Limit(it,key))) end
+				showOverride(c,it[key] ~= nil)
+			end
+
 		else
 			row.id = nil
 			row.baitPulse:Stop()
@@ -808,16 +1048,24 @@ function Panel:Refresh()
 	-- status and switches
 	f.status:SetText(L.SEARCHES:format(e.budget:Count(now), ns.LIMITS.SEARCHES_PER_MINUTE))
 	-- Keep order status visible while diagnostics are collapsed.
-	local why, a, b = e:NoOrder(now)
+	local why, a = e:NoOrder(now)
 	local text = why and L.WHY[why]
 	if why == "none-under-cap" then
 		text = a and text:format(Money.Format(a)) or L.WHY["none-listed"]
-	elseif why == "under-min" then
-		text = text:format(a, b)
 	elseif why == "all-ghosts" then
 		text = text:format(a)
 	end
-	f.last:SetText(text and ("|cffffaa00" .. text .. "|r") or (STATE[e.phase] or ""))
+	local plan=e.plan
+	if e.phase~="ready" then
+		f.last:SetText(STATE[e.phase] or "")
+	elseif text then
+		f.last:SetText("|cffffaa00"..text.."|r")
+	elseif plan and plan.itemID==e.selected and plan.profit then
+		f.last:SetText(("Plan %d x %s   Total %s   Est. net %s"):format(plan.quantity,Money.Format(plan.lowest),
+			Money.Format(plan.total),Money.Format(plan.profit)))
+	else
+		f.last:SetText(STATE.ready)
+	end
 	if f.diagnostics:IsShown() then
 		local event = e.lastResult
 		f.rawEvent:SetText(event ~= "" and event or "No event yet")

@@ -39,6 +39,30 @@ local env = {
 		for i, id in ipairs(itemIDs) do keys[i] = C_AuctionHouse.MakeItemKey(id) end
 		C_AuctionHouse.SearchForItemKeys(keys, priceSorts())
 	end,
+	post = function(id,quantity,price)
+		if not C_Container or not ItemLocation or not C_AuctionHouse.PostCommodity then return "Posting unavailable" end
+		local bags = {}
+		for bag = 0, NUM_BAG_SLOTS do
+			bags[#bags + 1] = bag
+		end
+		local reagentBag = Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag
+		if reagentBag and reagentBag > NUM_BAG_SLOTS then
+			bags[#bags + 1] = reagentBag
+		end
+		for _, bag in ipairs(bags) do
+			for slot=1,C_Container.GetContainerNumSlots(bag) do
+				local info=C_Container.GetContainerItemInfo(bag,slot)
+				if info and info.itemID==id and not info.isLocked and info.stackCount>=quantity then
+					local loc=ItemLocation:CreateFromBagAndSlot(bag,slot)
+					-- Duration index 1 is the shortest Forever listing (2 hours).
+					local ok, extra=pcall(C_AuctionHouse.PostCommodity,loc,1,quantity,price)
+					if not ok then return "Posting unavailable" end
+					return extra and "Additional confirmation required. Check native AH." or "Submitted. Verify in My Auctions."
+				end
+			end
+		end
+		return "Need one unlocked stack with enough units"
+	end,
 	start = function(itemID, quantity)
 		C_AuctionHouse.StartCommoditiesPurchase(itemID, quantity)
 	end,
@@ -59,6 +83,15 @@ local env = {
 		C_Sound.PlaySound(SOUNDKIT.RAID_WARNING)
 	end,
 	epoch = function() return time() end,
+	owner = function() return UnitGUID("player") end,
+	market = function()
+		local realm = GetRealmName()
+		if (not realm or realm == "") and GetNormalizedRealmName then realm = GetNormalizedRealmName() end
+		local faction = UnitFactionGroup("player")
+		if realm and realm ~= "" then return realm .. ":" .. (faction or "") end
+		local guid = UnitGUID("player")
+		return guid or "forever-local"
+	end,
 	-- one drop alert (REQ-64): a big centre-screen line, a chat line, one sound, and the taskbar icon flashes.
 	-- kind "bait": checked items at or under their cap, the bait sound. kind "cap-low": checked items whose
 	-- drop is over their cap, an orange line and a different sound.
@@ -100,15 +133,15 @@ local env = {
 	end,
 }
 
--- Rows of one commodity, the player's own units left out. Only price and quantity are read.
+-- Rows of one commodity, include own units to reserve them at the true low.
 local function readRows(itemID)
 	local rows = {}
 	for i = 1, C_AuctionHouse.GetNumCommoditySearchResults(itemID) do
 		local r = C_AuctionHouse.GetCommoditySearchResultInfo(itemID, i)
 		if r then
-			local qty = r.quantity - (r.numOwnerItems or 0)
+			local qty = r.quantity
 			if qty > 0 then
-				rows[#rows + 1] = { unitPrice = r.unitPrice, quantity = qty }
+				rows[#rows + 1] = { unitPrice = r.unitPrice, quantity = qty, owned = r.numOwnerItems or 0 }
 			end
 		end
 	end
@@ -211,6 +244,10 @@ function handlers.AUCTION_HOUSE_CLOSED()
 	defaultKey(false)
 	ns.engine:OnAuctionHouseClosed()
 	ns.Panel:Close()
+end
+
+function handlers.PLAYER_LOGOUT()
+	if ns.engine and ahOpen then ns.engine.drops:EndVisit(env.now()) end
 end
 
 function handlers.COMMODITY_SEARCH_RESULTS_UPDATED(itemID)
@@ -360,6 +397,78 @@ SlashCmdList.GOBBLINBUY = function(msg)
 	cmd = cmd:lower()
 	if cmd == "" then
 		ns.Panel:Toggle()
+	elseif cmd == "steady" then
+		local engine = ns.engine
+		local id = tonumber(rest) or engine.selected
+		if not id then return say("Select an item or use /gb steady ITEM_ID") end
+		local drops = engine.drops
+		local loaded = drops.loaded[id]
+		local saved = drops.history and drops.history[id]
+		local now = env.now()
+		local price, remaining, latest = drops:Steady(id, now)
+		local name = C_Item and C_Item.GetItemNameByID(id) or tostring(id)
+		say(("%s | At startup %d saved, %d restored | Current saved samples %d | Storage %s"):format(
+			name, loaded and loaded.saved or 0, loaded and loaded.restored or 0,
+			saved and #saved.samples or 0, drops.history and "active" or "unavailable"))
+		if price then
+			say(("Steady %s | Latest sample %ds ago"):format(ns.Money.Format(price), math.floor((now - latest) / 1000)))
+		elseif remaining then
+			say(("Steady warming up | %ds remaining"):format(math.ceil(remaining / 1000)))
+		else
+			say("Steady unavailable | No usable samples in the last five minutes")
+		end
+	elseif cmd == "flips" then
+		say("/gb repost QTY TOTAL_COST or /gb lot LOT QTY | /gb bait DISCOUNT_PERCENT | review, then click Post")
+		say("/gb steady | /gb history | /gb inbox | /gb ledger | /gb ledger mail/bags/post/returned/reclaim LOT QTY")
+		say("/gb ledger sale LOT QTY NET_COPPER | collect LOT SALE_INDEX | loss/cost LOT COPPER | unmatched COPPER")
+	elseif cmd == "inbox" then
+		if not GetInboxInvoiceInfo or not GetInboxNumItems then return say("Invoice API unavailable") end
+		for i=1,GetInboxNumItems() do
+			local kind,name,_,_,_,deposit,_,_,_,_,count=GetInboxInvoiceInfo(i)
+			if kind=="seller" or kind=="buyer" then
+				local cash=select(5,GetInboxHeaderInfo(i))
+				local net=kind=="seller" and cash and deposit and (cash-deposit)
+				say(("#%d %s %s x%s"):format(i,kind,name or "?",tostring(count or "?"))..
+					(kind=="seller" and (" | unlinked payout "..tostring(net or "?").."c") or " | purchase mail"))
+			end
+		end
+	elseif cmd == "lot" then
+		local index,q=rest:match("^(%d+)%s+(%d+)$")
+		index,q=tonumber(index),tonumber(q)
+		local lot=ns.engine.ledger.book.lots[index]
+		if not lot or lot.id~=ns.engine.selected or not lot.cost or q<1 or q>lot.bags then
+			return say("Select the lot item and check cost and bag quantity")
+		end
+		local p,why=ns.engine:PreparePost(q,math.ceil(lot.cost*q/lot.q))
+		if not p then return say(why) end
+		p.lot=index
+		say((p.hold and "Hold" or "Preview").." net "..p.net.."c. Check the title bar.")
+	elseif cmd == "ledger" then
+		if rest=="" then return ns.engine.ledger:Report(say) end
+		local action,lot,n,amount=rest:match("^(%a+)%s+(%d+)%s*(%d*)%s*(%d*)$")
+		if not action or not ns.engine.ledger:Record(action,tonumber(lot),tonumber(n),tonumber(amount),time()) then
+			return say("Invalid ledger entry. Check lot, quantity, location and sale number.")
+		end
+		ns.engine:Changed()
+		say("Recorded "..action.." "..lot)
+	elseif cmd == "history" then
+		local h=ns.history[ns.engine.selected]
+		if not h then return say("Missing TK us-2-113 history") end
+		say("TK us-2-113 estimated units sold by UTC day")
+		for i=1,7 do
+			say(date("!%Y-%m-%d",h.endDay-(8-i)*86400).." "..tostring(h.counts[i] or "missing"))
+		end
+	elseif cmd == "repost" or cmd == "bait" then
+		local q,c = rest:match("^(%d+)%s+(.+)$")
+		if cmd=="bait" and rest~="" then
+			local n=tonumber(rest)
+			if not n or n<1 or n>99 or n~=math.floor(n) then return say("Use /gb bait 1-99") end
+			db.baitDiscount=n
+		end
+		local p,why=ns.engine:PreparePost(tonumber(q),ns.Money.Parse(c),cmd=="bait")
+		if not p then return say(why) end
+		say((p.hold and "Hold " or "Preview ")..p.quantity.." @ "..ns.Money.Format(p.price)..
+			(p.net and (" net "..p.net.."c") or " bait")..". Check the title bar.")
 	elseif cmd == "idle" and tonumber(rest) then
 		db.idleInterval = math.min(ns.LIMITS.IDLE_INTERVAL_MAX, math.max(ns.LIMITS.IDLE_INTERVAL_MIN, tonumber(rest)))
 		say(L.SET:format("idle refresh interval", db.idleInterval .. " s"))
